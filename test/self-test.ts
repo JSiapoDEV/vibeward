@@ -59,6 +59,7 @@ import { ciSummary } from '../src/reporters/ci.js';
 import { checkCookies, checkMixedContent } from '../src/checks/browser.js';
 import { asLocalOnly, mergeRepeatedSecrets } from '../src/checks/secrets.js';
 import { gitView } from '../src/scanners/folder.js';
+import { realEnvValues } from '../src/checks/env-file.js';
 import { historyFindings, onlyDeleted, parseLog, scanHistory } from '../src/scanners/history.js';
 import { spawnSync } from 'node:child_process';
 import { symlinkSync } from 'node:fs';
@@ -102,7 +103,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 
 let pass = 0;
 let fail = 0;
@@ -3832,6 +3833,121 @@ console.log('\n51. Flutter: firebase_options.dart is read, and each key named by
     'a token = "…" fixture in a test file is not reported',
   );
   assert(inTests.includes('openai_key'), 'a real vendor key in a test file still is');
+  rmSync(dir, { recursive: true, force: true });
+}
+
+console.log('\n52. An env file is judged by what is in it, not by what it is called');
+{
+  // The values below are invented. A sample holds placeholders; a real file holds values.
+  const sample = [
+    'NODE_ENV=production',
+    'PORT=3016',
+    'DATABASE_URL=postgresql://app_user:replace-me@db.internal:5432/app',
+    'DB_USER=app_user',
+    'DB_PASSWORD=replace-me',
+    'JWT_SECRET=replace-with-long-random-secret',
+    'JWT_EXPIRES_IN=8h',
+    'ADMIN_EMAIL=admin@example.org',
+    'ADMIN_PASSWORD=',
+    'STRIPE_SECRET_KEY=sk_live_your_key_here',
+    'OPENAI_API_KEY=<tu-clave-aqui>',
+    'MCP_ALLOW_PASSWORD_API_KEY=false',
+    'OAUTH_STORE_FILE=./data/oauth.json',
+    'GOOGLE_APPLICATION_CREDENTIALS=./service-account.json',
+    'SESSION_SECRET=${SESSION_SECRET}',
+    'CORS_ORIGIN=https://app.example.org',
+  ].join('\n');
+  assert(
+    realEnvValues(sample).length === 0,
+    'placeholders, flags, paths and plain config are not real values',
+  );
+
+  const real = [
+    'DB_PASSWORD=Kq9!vR2mZx',
+    'DATABASE_URL="postgres://app:Kq9!vR2mZx@db.example.org/app"',
+    'export JWT_SECRET=4f9c2e7a1b8d6c3e5f0a9b8c7d6e5f4a',
+    'PORT=3000',
+  ].join('\r\n');
+  const names = realEnvValues(real);
+  assert(
+    names.join() === 'DB_PASSWORD,DATABASE_URL,JWT_SECRET',
+    `a password, a credential inside a URL and an exported secret are real — got ${names.join()}`,
+  );
+  assert(
+    realEnvValues('NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_abc123def456').length === 0,
+    'a key that is public by design is not a leaked value',
+  );
+
+  // Words that stand in for values: how samples are written, in any project.
+  const words = [
+    'DB_PASSWORD=password',
+    'DB_ROOT_PASSWORD=root',
+    'JWT_SECRET=dev-secret-cambiar',
+    'WEBHOOK_SECRET=random-long-secret',
+    'BOT_API_KEY=internal-api-key-for-bots',
+    'MARKET_API_KEY=api-key',
+  ].join('\n');
+  assert(
+    realEnvValues(words, { sample: true }).length === 0,
+    'in a sample, words standing in for values are not real values',
+  );
+  assert(
+    realEnvValues(words).length === 6,
+    'the same words in a real .env are values in git: there a weak password is still a password',
+  );
+  assert(
+    realEnvValues(
+      [
+        'ACCESS_TOKEN_EXPIRES_IN=15m',
+        'REFRESH_TOKEN_TTL=7d',
+        'TOKEN_MODE=query',
+        'DATABASE_URL=postgres://app:Kq9!vR2mZx@localhost:5432/app',
+        'CACHE_URL=redis://default:Kq9!vR2mZx@127.0.0.1:6379',
+      ].join('\n'),
+    ).length === 0,
+    'durations, modes and a database on this machine are not leaked values',
+  );
+  assert(
+    realEnvValues('API_TOKEN=9f8e7d6c5b4a39281706f5e4d3c2b1a0', { sample: true }).join() ===
+      'API_TOKEN',
+    'a generated token in a sample is real',
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), 'vw-envfiles-'));
+  const files: Record<string, string> = {
+    '.env.staging.example': sample,
+    'web/.env.local.example': 'NEXT_PUBLIC_API_URL=http://localhost:3001/api\n',
+    '.env.example': 'DB_PASSWORD=Kq9!vR2mZx\n',
+    'production.env': 'API_TOKEN=9f8e7d6c5b4a39281706f5e4d3c2b1a0\n',
+    'api/.env': 'DB_PASSWORD=\nJWT_SECRET=changeme\n',
+  };
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(join(dir, dirname(rel)), { recursive: true });
+    writeFileSync(join(dir, rel), text);
+  }
+  const envFindings = scanFolder(dir, null).findings.filter((f) => f.id === 'committed_env_file');
+  const at = (rel: string) => envFindings.find((f) => f.source === rel);
+  assert(
+    !at('.env.staging.example') && !at(join('web', '.env.local.example')),
+    'a sample with only placeholders is not reported, whatever comes before .example',
+  );
+  assert(
+    at('.env.example')?.severity === 'high' &&
+      /DB_PASSWORD/.test(at('.env.example')?.evidence ?? ''),
+    'a real password in a file called .env.example is high, and the evidence names it',
+  );
+  assert(
+    !(at('.env.example')?.evidence ?? '').includes('Kq9'),
+    'the evidence names the variable, never its value',
+  );
+  assert(
+    at('production.env')?.severity === 'high',
+    'a file called production.env is an env file too',
+  );
+  assert(
+    at(join('api', '.env'))?.severity === 'low',
+    'a committed .env with only placeholders is low: nothing leaks yet, the next value would',
+  );
   rmSync(dir, { recursive: true, force: true });
 }
 

@@ -519,7 +519,7 @@ function looksGenerated(value: string): boolean {
  * `service_role` is deliberately not here. That one bypasses RLS and is a critical finding of
  * its own, caught by `supabase_service_role`.
  */
-function isPublicByDesign(value: string): boolean {
+export function isPublicByDesign(value: string): boolean {
   if (/^sb_publishable_/.test(value)) return true;
   const role = decodeJwtRole(value);
   return role === 'anon' || role === 'authenticated';

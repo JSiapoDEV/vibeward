@@ -9,6 +9,7 @@ import {
   scanSource,
 } from '../checks/secrets.js';
 import { scanBackendFile } from '../checks/backend.js';
+import { ENV_TEMPLATE, isEnvFile, realEnvValues } from '../checks/env-file.js';
 import { checkUploadValidation } from '../checks/uploads.js';
 import { analyzeMigrations } from '../checks/migrations.js';
 import { finish, loadSupabaseExport } from '../reporters/output.js';
@@ -80,7 +81,6 @@ const SCAN_EXT = new Set([
 ]);
 const SCAN_FILE = new Set(['Dockerfile', 'dockerfile', 'Procfile']);
 const MAX_FILE = 2_000_000; // skip files larger than 2 MB
-const ENV_SAFE = /\.env\.(example|sample|template)$/i;
 
 export interface FolderScan {
   findings: Finding[];
@@ -141,7 +141,7 @@ const TEST_PATH =
 
 /** A real `.env`, as opposed to the committed sample of one. */
 function isEnvName(base: string): boolean {
-  return base === '.env' || (base.startsWith('.env') && !ENV_SAFE.test(base));
+  return isEnvFile(base) && !ENV_TEMPLATE.test(base);
 }
 
 interface Collected {
@@ -284,6 +284,8 @@ export function scanFolder(root: string, view: GitView | null = gitView(root)): 
     }
 
     const isEnv = isEnvName(base);
+    // A sample is read like any other file: a real key in `.env.example` is still a real key.
+    const isEnvSample = isEnvFile(base) && ENV_TEMPLATE.test(base);
     if (OLD_REPORT_NAME.test(base) && !ignored) {
       const content = read(file);
       if (content && REPORT_FOOTER.test(content)) findings.push(leftoverReport(rel));
@@ -292,7 +294,7 @@ export function scanFolder(root: string, view: GitView | null = gitView(root)): 
       const content = read(file);
       if (content && SECURITY_HEADER.test(content)) headersElsewhere = true;
     }
-    if (!SCAN_EXT.has(ext) && !SCAN_FILE.has(base) && !isEnv) continue;
+    if (!SCAN_EXT.has(ext) && !SCAN_FILE.has(base) && !isEnv && !isEnvSample) continue;
 
     const content = read(file);
     if (content === null) continue;
@@ -338,23 +340,48 @@ export function scanFolder(root: string, view: GitView | null = gitView(root)): 
     const upload = checkUploadValidation(rel, content);
     if (upload) findings.push(upload);
 
-    // An ignored file is not "in the codebase" — that is what ignoring it means.
-    if (isEnv && !ignored) {
-      findings.push({
-        id: 'committed_env_file',
-        label: view
-          ? `Environment file '${rel}' is not ignored by git`
-          : `Environment file '${rel}' is in the codebase`,
-        severity: 'high',
-        check: 3,
-        cwe: 'CWE-540',
-        source: rel,
-        evidence: 'A .env file was found in the project tree',
-        exploit:
-          'If this file is committed to the repo (or shipped in a build), anyone with repo/bundle access reads every secret in it.',
-        why: 'Secrets belong in the host environment, not in a file in the codebase. Confirm it is git-ignored and not bundled.',
-        references: ['https://cwe.mitre.org/data/definitions/540.html'],
-      });
+    // An ignored file is not "in the codebase" — that is what ignoring it means. What is in a
+    // committed one decides how bad that is, not what it is called: people name these files
+    // however they like, and the values are the part that leaks.
+    if ((isEnv || isEnvSample) && !ignored) {
+      const real = realEnvValues(content, { sample: isEnvSample });
+      if (real.length > 0) {
+        findings.push({
+          id: 'committed_env_file',
+          label: view
+            ? `Environment file '${rel}' is not ignored by git, and has values that look real`
+            : `Environment file '${rel}' is in the codebase, and has values that look real`,
+          severity: 'high',
+          check: 3,
+          cwe: 'CWE-540',
+          source: rel,
+          // The names, never the values: a report is not where a secret should be copied to.
+          evidence: `Values that look real: ${real.join(', ')}`,
+          exploit:
+            'Anyone with access to the repository, or to a build that ships this file, reads every value in it.',
+          why: 'Rotate those values, move them to the host environment, and git-ignore the file. A sample should hold placeholders only (replace-me, your-key-here).',
+          references: ['https://cwe.mitre.org/data/definitions/540.html'],
+        });
+      } else if (isEnv) {
+        // Placeholders today. But a file called `.env` in git is where the next real value
+        // gets typed and committed — so it is said, at the lowest level.
+        findings.push({
+          id: 'committed_env_file',
+          label: view
+            ? `Environment file '${rel}' is not ignored by git (no real values in it yet)`
+            : `Environment file '${rel}' is in the codebase (no real values in it yet)`,
+          severity: 'low',
+          check: 3,
+          cwe: 'CWE-540',
+          source: rel,
+          evidence: 'Every secret-named variable is empty or a placeholder',
+          exploit:
+            'Nothing is exposed now. The next real value written into this file will be committed with it.',
+          why: 'Git-ignore it, or rename it as a sample (.env.example) so nobody fills it in place.',
+          references: ['https://cwe.mitre.org/data/definitions/540.html'],
+        });
+      }
+      // A sample with only placeholders is what a sample is for: nothing to report.
     }
   }
 
