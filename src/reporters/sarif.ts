@@ -36,26 +36,33 @@ function locationOf(source: string | undefined): SarifLocation | null {
 export function toSarif(findings: Finding[], version: string): string {
   const rules = new Map<string, { id: string; name: string; help: string; uri?: string }>();
 
-  const results = findings
+  // A grouped finding goes back to one result per place: code scanning shows an alert on the
+  // line it is about, and a single alert pointing at the first of 300 places would hide 299.
+  const places = findings
     .filter((f) => !isWeb(f))
-    .map((f) => {
-      if (!rules.has(f.id)) {
-        rules.set(f.id, {
-          id: f.id,
-          name: f.label,
-          help: [f.why, f.exploit].filter(Boolean).join(' '),
-          uri: f.references?.[0],
-        });
-      }
-      const parts = [f.exploit, f.impact, f.why].filter(Boolean);
-      const loc = locationOf(f.source);
-      return {
-        ruleId: f.id,
-        level: LEVEL[f.severity],
-        message: { text: `${f.label}. ${parts.join(' ')}` },
-        ...(loc ? { locations: [loc] } : {}),
-      };
-    });
+    .flatMap((f) =>
+      f.instances
+        ? f.instances.map((p) => ({ ...f, id: p.id, label: p.label, source: p.source }))
+        : [f],
+    );
+  const results = places.map((f) => {
+    if (!rules.has(f.id)) {
+      rules.set(f.id, {
+        id: f.id,
+        name: f.label,
+        help: [f.why, f.exploit].filter(Boolean).join(' '),
+        uri: f.references?.[0],
+      });
+    }
+    const parts = [f.exploit, f.impact, f.why].filter(Boolean);
+    const loc = locationOf(f.source);
+    return {
+      ruleId: f.id,
+      level: LEVEL[f.severity],
+      message: { text: `${f.label}. ${parts.join(' ')}` },
+      ...(loc ? { locations: [loc] } : {}),
+    };
+  });
 
   const sarif = {
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',

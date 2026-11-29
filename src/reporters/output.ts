@@ -9,6 +9,7 @@ import type { Finding, SuppressedFinding } from '../core/types.js';
 import { localize, localizeFingerprint, coverageText } from '../core/i18n.js';
 import type { CoverageLine, Lang } from '../core/i18n.js';
 import { isComplete } from '../core/coverage.js';
+import { groupRepeated } from '../core/group.js';
 import { builderPrompt, type PendingItem } from '../core/pending.js';
 import { ciSummary } from './ci.js';
 import { defaultReportPath, unignoredInRepo, unignoredWarning, writeReportFile } from './files.js';
@@ -63,6 +64,12 @@ const REPORT_STEM: Record<Lang, string> = { en: 'vibeward-report', es: 'informe'
 /**
  * Bumped whenever the `--stdout` payload changes shape. Agents can rely on it.
  *
+ * 6 — repeated findings are grouped. A rule that fired in many places is one finding with
+ * `meta.count` and an `instances` list (each place's own `id`, `label`, `source`, `evidence`);
+ * its `id` is the rule's (`policy_dropped`, not `policy_dropped_orders`) and the names that
+ * change from place to place read `…` in its label. `source` and `evidence` are the first
+ * place's. The SARIF file still has one result per place.
+ *
  * 5 — a `pending` list and a `builderPrompt`. The work vibeward hands on — code it found
  * and cannot judge, the builder's own AI scan, areas it did not look at — as fixed tasks with
  * the files they are about. An agent reading the payload works through `pending` itself; a
@@ -84,7 +91,7 @@ const REPORT_STEM: Record<Lang, string> = { en: 'vibeward-report', es: 'informe'
  * person needs is in `why`. Unrelated to the `schemaVersion` in `vibeward.json`, which is
  * the config format and is still 1.
  */
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 /**
  * Writes every byte to stdout before returning, then the caller may exit.
@@ -144,7 +151,8 @@ export function finish(
   const lang: Lang = opts.lang ?? 'en';
   // Translated once, here, so the markdown, the JSON payload and the SARIF file can never
   // disagree about what a finding says.
-  const localized = findings.map((f) => localize(f, lang));
+  // Grouped after translating, so the wording that is compared is the wording the reader gets.
+  const localized = groupRepeated(findings.map((f) => localize(f, lang)));
   const fingerprint = extras.fingerprint ? localizeFingerprint(extras.fingerprint, lang) : null;
   const suppressed = (extras.suppressed ?? []).map((s) => ({
     ...s,

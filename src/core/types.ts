@@ -54,8 +54,22 @@ export interface Finding {
   references?: string[];
   /** Structured context (the affected table, the pages involved, a count). */
   meta?: { table?: string; pages?: string[]; count?: number };
+  /**
+   * Every place a grouped finding was found, when one rule fired more than once. Set only by
+   * `groupRepeated`, after the scan: the checks still report one finding per place, and the
+   * SARIF output still gives each place its own result.
+   */
+  instances?: FindingInstance[];
   /** Spanish prose for `--lang es`. Missing fields fall back to the English above. */
   es?: FindingES;
+}
+
+/** One place a grouped finding was found: what it was called there, and where. */
+export interface FindingInstance {
+  id: string;
+  label: string;
+  source?: string;
+  evidence?: string;
 }
 
 /** True for quality/visibility findings, which are reported apart from security ones. */

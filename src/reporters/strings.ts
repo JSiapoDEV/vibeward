@@ -45,6 +45,10 @@ export interface ReportStrings {
   noFindings: (folder: boolean) => string;
   fClassification: string;
   fWhere: string;
+  /** Heading of the list of places of a grouped finding. */
+  fPlaces: (n: number) => string;
+  /** After the places shown, when there are more. */
+  fMorePlaces: (n: number) => string;
   fEvidence: string;
   fExploit: string;
   fImpact: string;
@@ -152,6 +156,9 @@ const EN: ReportStrings = {
       : 'No exposed secrets or missing headers were detected in the automated analysis. A manual server-side review is still recommended.',
   fClassification: 'Classification',
   fWhere: 'Where',
+  fPlaces: (n) => `Found in ${n} places`,
+  fMorePlaces: (n) =>
+    `…and ${n} more. The JSON (\`--stdout\`) and the SARIF file list every one of them.`,
   fEvidence: 'Evidence',
   fExploit: 'Risk',
   fImpact: 'Impact',
@@ -274,6 +281,8 @@ const ES: ReportStrings = {
       : 'El análisis automatizado no detectó secretos expuestos ni cabeceras ausentes. Aun así, se recomienda una revisión manual del lado del servidor.',
   fClassification: 'Clasificación',
   fWhere: 'Dónde',
+  fPlaces: (n) => `Aparece en ${n} lugares`,
+  fMorePlaces: (n) => `…y ${n} más. El JSON (\`--stdout\`) y el archivo SARIF los listan todos.`,
   fEvidence: 'Evidencia',
   fExploit: 'Riesgo',
   fImpact: 'Impacto',

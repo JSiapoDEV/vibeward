@@ -56,6 +56,7 @@ import {
   pendingMarkdown,
 } from '../src/core/pending.js';
 import { ciSummary } from '../src/reporters/ci.js';
+import { groupRepeated } from '../src/core/group.js';
 import { checkCookies, checkMixedContent } from '../src/checks/browser.js';
 import { asLocalOnly, mergeRepeatedSecrets } from '../src/checks/secrets.js';
 import { gitView } from '../src/scanners/folder.js';
@@ -142,11 +143,15 @@ console.log('\n1. Secret detection');
     'does NOT flag anon JWT',
   );
   assert(
-    scanText(`stripe = "sk_live_${'a'.repeat(30)}"`, 'b.js').some((f) => f.id === 'stripe_secret'),
+    scanText(`stripe = "sk_live_${'F4keKey9'.repeat(4)}"`, 'b.js').some(
+      (f) => f.id === 'stripe_secret',
+    ),
     'detects Stripe secret key',
   );
   assert(
-    scanText(`const k = "sk-proj-${'a'.repeat(40)}"`, 'b.js').some((f) => f.id === 'openai_key'),
+    scanText(`const k = "sk-proj-${'F4keKey9'.repeat(5)}"`, 'b.js').some(
+      (f) => f.id === 'openai_key',
+    ),
     'detects OpenAI key',
   );
   assert(
@@ -372,7 +377,7 @@ console.log('\n5. Context fields on detected findings');
 
 console.log('\n6. Source scan with line numbers (white-box)');
 {
-  const src = `const a = 1;\nconst stripe = "sk_live_${'a'.repeat(30)}";\n`;
+  const src = `const a = 1;\nconst stripe = "sk_live_${'F4keKey9'.repeat(4)}";\n`;
   const [f] = scanSource(src, 'src/pay.ts').filter((x) => x.id === 'stripe_secret');
   assert(f?.source === 'src/pay.ts:2', 'reports file:line for a source secret');
 }
@@ -497,7 +502,7 @@ console.log('\n11. Source map exposure (black-box, from the URL)');
 
 console.log('\n12. New-format Supabase keys (sb_secret_ / sb_publishable_)');
 {
-  const secret = `sb_secret_${'A'.repeat(30)}`;
+  const secret = `sb_secret_${'F4keKey9'.repeat(4)}`;
   assert(
     scanText(`const k = "${secret}"`, 'b.js').some((f) => f.id === 'supabase_secret_key'),
     'flags sb_secret_ as a critical secret',
@@ -531,7 +536,7 @@ console.log('\n13. PostgREST table enumeration (OpenAPI)');
 
 console.log('\n14. Secrets inside returned data (Moltbook DM pattern)');
 {
-  const rowJson = JSON.stringify([{ id: 1, message: `my key is sk-proj-${'a'.repeat(40)}` }]);
+  const rowJson = JSON.stringify([{ id: 1, message: `my key is sk-proj-${'F4keKey9'.repeat(5)}` }]);
   const fs = scanReturnedData(rowJson, 'https://x.supabase.co/rest/v1/messages');
   assert(
     fs.some((f) => f.id === 'data_openai_key'),
@@ -2017,14 +2022,14 @@ console.log('\n37. Secret detection — precision, checked against real deployed
     'a provably public key is not a suspicious assignment',
   );
   assert(
-    scanText(`{apikey:"sk_live_${'a'.repeat(30)}"}`, 'b.js').length > 0,
+    scanText(`{apikey:"sk_live_${'F4keKey9'.repeat(4)}"}`, 'b.js').length > 0,
     'and a real secret in the same position still is',
   );
 
   // (c) A test-mode Stripe key cannot move money, and was announced in the words of one
   //     that can — on a site that shipped both, side by side.
-  const live = scanText(`const k="sk_live_${'a'.repeat(30)}"`, 'b.js');
-  const test = scanText(`const k="sk_test_${'a'.repeat(30)}"`, 'b.js');
+  const live = scanText(`const k="sk_live_${'F4keKey9'.repeat(4)}"`, 'b.js');
+  const test = scanText(`const k="sk_test_${'F4keKey9'.repeat(4)}"`, 'b.js');
   assert(
     live.some((f) => f.id === 'stripe_secret' && f.severity === 'critical'),
     'a live key is critical',
@@ -3206,9 +3211,9 @@ console.log('\n45. A folder scan of a real repository — what git sees, and wha
 {
   const ids = (fs: Finding[]) => fs.map((f) => f.id).join(',');
   // Vendors told apart. Built at runtime: no key-shaped literal in the repository.
-  const anthropic = ['sk-', 'ant-', 'api03-', 'Fake'.repeat(10)].join('');
+  const anthropic = ['sk-', 'ant-', 'api03-', 'F4ke'.repeat(10)].join('');
   const openrouter = ['sk-', 'or-', 'v1-', 'ab12'.repeat(16)].join('');
-  const openai = ['sk-', 'proj-', 'Fake'.repeat(10)].join('');
+  const openai = ['sk-', 'proj-', 'F4ke'.repeat(10)].join('');
   assert(
     ids(scanSource(`ANTHROPIC_API_KEY=${anthropic}`, '.env')) === 'anthropic_key',
     'an Anthropic key is one Anthropic finding, not also an OpenAI one',
@@ -3397,8 +3402,8 @@ console.log('\n45. A folder scan of a real repository — what git sees, and wha
 
 console.log('\n46. --history — a deleted key is still in the commit that added it');
 {
-  const openai = ['sk-', 'proj-', 'Fake'.repeat(10)].join('');
-  const other = ['sk-', 'proj-', 'Diff'.repeat(10)].join('');
+  const openai = ['sk-', 'proj-', 'F4ke'.repeat(10)].join('');
+  const other = ['sk-', 'proj-', 'D1ff'.repeat(10)].join('');
   // Parsing: only added lines count, per file, per commit.
   const log = [
     '\u0001bbbbbbb 2026-11-02',
@@ -3735,7 +3740,7 @@ console.log(
   );
 
   // An ignored .env: local for a server secret, public for a browser-prefixed one.
-  const openai = ['sk-', 'proj-', 'Fake'.repeat(10)].join('');
+  const openai = ['sk-', 'proj-', 'F4ke'.repeat(10)].join('');
   const repo = mkdtempSync(join(tmpdir(), 'vw-vite-'));
   const git = (...a: string[]) =>
     spawnSync('git', ['-C', repo, '-c', 'user.email=t@t.test', '-c', 'user.name=t', ...a], {
@@ -3825,7 +3830,7 @@ console.log('\n51. Flutter: firebase_options.dart is read, and each key named by
     join(dir, 'test', 'models', 'user_test.dart'),
     "final user = User(token = 'q8Zt3vK1mN5pR7wX2yB4eba');",
   );
-  const openai = ['sk-', 'proj-', 'Fake'.repeat(10)].join('');
+  const openai = ['sk-', 'proj-', 'F4ke'.repeat(10)].join('');
   writeFileSync(join(dir, 'test', 'api_test.dart'), `const key = '${openai}';`);
   const inTests = scanFolder(dir, null).findings.map((f) => f.id);
   assert(
@@ -3949,6 +3954,200 @@ console.log('\n52. An env file is judged by what is in it, not by what it is cal
     'a committed .env with only placeholders is low: nothing leaks yet, the next value would',
   );
   rmSync(dir, { recursive: true, force: true });
+}
+
+console.log('\n53. Repeated findings are one finding, and every place is kept');
+{
+  // The shape of a real migration history: the same policy dropped and created again, migration
+  // after migration, and a SECURITY DEFINER helper redefined each time. Names are invented.
+  const migrations = [1, 2, 3].map((n) => ({
+    path: `supabase/migrations/00${n}.sql`,
+    content: [
+      'CREATE TABLE IF NOT EXISTS orders (id uuid primary key, owner uuid);',
+      'ALTER TABLE orders ENABLE ROW LEVEL SECURITY;',
+      `DROP POLICY IF EXISTS "own orders" ON orders;`,
+      `DROP POLICY IF EXISTS "own items" ON items_${n};`,
+      'CREATE OR REPLACE FUNCTION has_role(r text) RETURNS boolean LANGUAGE sql SECURITY DEFINER AS $$ select true $$;',
+    ].join('\n'),
+  }));
+  const raw = analyzeMigrations(migrations);
+  const grouped = groupRepeated(raw);
+  const definer = grouped.filter((f) => f.id === 'security_definer');
+  const dropped = grouped.filter((f) => f.id.startsWith('policy_dropped'));
+  assert(raw.length > grouped.length, 'the checks still report one finding per place');
+  assert(
+    definer.length === 1 && definer[0]!.instances?.length === 3 && definer[0]!.meta?.count === 3,
+    'three SECURITY DEFINER lines are one finding with three places',
+  );
+  assert(
+    dropped.length === 1 && dropped[0]!.instances?.length === 6,
+    'a dropped policy on any table is one finding, every table kept as a place',
+  );
+  assert(dropped[0]!.id === 'policy_dropped', 'the group carries the rule id, not the first table');
+  assert(
+    dropped[0]!.label === 'A policy is dropped from `…`',
+    'a name that changes from place to place reads … in the label',
+  );
+  assert(
+    definer[0]!.label.includes('`SECURITY DEFINER`'),
+    'a name every place shares stays in the label',
+  );
+  assert(
+    dropped[0]!.instances!.some((p) => p.label.includes('items_2')),
+    'each place keeps its own wording',
+  );
+
+  const lone = {
+    ...raw[0]!,
+    id: 'rls_turned_off_x',
+    label: 'Row Level Security is switched off on `x`',
+  };
+  assert(groupRepeated([lone])[0] === lone, 'a finding that fired once is left as it was');
+  const high = { ...dropped[0]!, instances: undefined, severity: 'high' as const };
+  assert(
+    groupRepeated([raw.find((f) => f.id.startsWith('policy_dropped'))!, high]).length === 2,
+    'the same wording at another severity is another finding',
+  );
+
+  const sarif = JSON.parse(toSarif(grouped, VERSION)) as {
+    runs: { results: { ruleId: string }[] }[];
+  };
+  assert(
+    sarif.runs[0]!.results.length === raw.length,
+    'the SARIF file still has one result per place',
+  );
+  assert(
+    sarif.runs[0]!.results.some((r) => r.ruleId === 'policy_dropped_items_2'),
+    'and each result keeps the id of its place',
+  );
+
+  const summary = ciSummary({
+    target: '.',
+    dateISO: '2026-11-29',
+    lang: 'en',
+    verdict: 'NEEDS ATTENTION',
+    pending: [],
+    findings: grouped,
+    publicRepo: false,
+  });
+  assert(
+    /\n- \[ \] 🟡 Medium — A policy is dropped from `…`\n/.test(summary),
+    'the summary lists the group once, with no count that would untick it when one is fixed',
+  );
+  assert(
+    /\n {2}Files: `supabase\/migrations\/001\.sql`, `supabase\/migrations\/002\.sql`, `supabase\/migrations\/003\.sql`\n/.test(
+      summary,
+    ),
+    'its files go on the line below, without line numbers, like a pending item',
+  );
+}
+
+console.log('\n54. A secret has to be shaped like one');
+{
+  // Every value below is invented, built from the shapes found in 27 public apps.
+  const none = (text: string, path = 'src/a.ts') => scanSource(text, path).length === 0;
+  assert(
+    none(
+      '<loc>https://example.org/company/sk-coffee-roasters-ltd-limassol</loc>',
+      'public/sitemap.xml',
+    ),
+    'a URL slug that starts with sk- is not an OpenAI key',
+  );
+  assert(
+    none(
+      'CONSTRAINT re_sale_items_user_id_fkey FOREIGN KEY (user_id)',
+      'supabase/migrations/1.sql',
+    ),
+    'a foreign key called re_… is not a Resend key',
+  );
+  assert(
+    none(
+      `const k = "${['sk-', 'ant-', 'api03-', 'abcdefghijklmnopqrstuvwxyz0123456789AB'].join('')}"`,
+    ),
+    'an invented key with the alphabet in it is not an Anthropic key',
+  );
+  assert(
+    none(`const k = "${['sk-', 'proj-', 'x'.repeat(40)].join('')}"`),
+    'nor is one made of a repeated character',
+  );
+  assert(
+    scanSource(
+      `const k = "${['sk-', 'ant-', 'api03-', 'F4ke'.repeat(10)].join('')}"`,
+      'src/a.ts',
+    )[0]?.id === 'anthropic_key',
+    'a key with the shape of a generated one is still found',
+  );
+
+  const begin = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
+  const end = ['-----END ', 'PRIVATE KEY-----'].join('');
+  assert(
+    none(`const pem = raw.replace(/${begin}|${end}/g, '').replace(/\\s/g, '');`),
+    'code that strips the PEM header holds no key',
+  );
+  assert(
+    none(`if (!pem.includes('-----BEGIN')) pem = '${begin}\\n' + pem + '\\n${end}';`),
+    'nor does code that puts the header back',
+  );
+  assert(
+    none(`//   APNS_KEY_P8 - the whole .p8 file (PEM, "${begin}" ...)`),
+    'nor a comment naming it',
+  );
+  const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7F4keK3y9Q2'; // invented
+  assert(
+    scanSource(`"private_key": "${begin}\\n${body}\\n${end}\\n"`, 'service-account.json')[0]?.id ===
+      'private_key_block',
+    'a key with a body is found, escaped newlines and all',
+  );
+  assert(
+    scanSource(`const key = \`${begin}\n${body}\n${end}\`;`, 'src/sign.ts')[0]?.id ===
+      'private_key_block',
+    'and on real newlines',
+  );
+
+  for (const [url, what] of [
+    ['postgresql://postgres:<PASSWORD>@db.abcdefghijkl.supabase.co:5432/postgres', '<PASSWORD>'],
+    [
+      'postgresql://postgres:[YOUR-PASSWORD]@db.abcdefghijkl.supabase.co:5432/postgres',
+      '[YOUR-PASSWORD]',
+    ],
+    ['postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/evolution', '${POSTGRES_PASSWORD}'],
+    ['postgres://authenticator${AUTH_PW:+:$AUTH_PW}@$TCP:5432/app', 'a shell expansion'],
+  ] as const) {
+    assert(
+      none(`DATABASE_URL=${url}`, 'docs/setup.md'),
+      `a connection string with ${what} holds no password`,
+    );
+  }
+
+  assert(
+    none(
+      "sed -E 's#postgresql://[^:]+:[^@]+@#postgresql://user:[REDACTED]@#g' .env.local",
+      'scripts/README.md',
+    ),
+    'a sed command that redacts connection strings is not one',
+  );
+  assert(
+    realEnvValues('VAPID_PUBLIC_KEY=BNq3x8F4keKey9Lm2Wq7Zt5Yp1Rs6Uv0Xw', {}).length === 0 &&
+      realEnvValues('NEXT_PUBLIC_STRIPE_SECRET_KEY=sk9F4keKey9Lm2Wq7Zt5', {}).length === 1,
+    'a key called public is public; a secret behind a NEXT_PUBLIC_ prefix is still a secret',
+  );
+
+  const b64 = (o: unknown): string => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const handMade = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: 'user-1' })}.c2lnbmF0dXJl`;
+  assert(
+    none(
+      `fetch(url, { headers: { Authorization: "Bearer ${handMade}" } })`,
+      'supabase/functions/x/test.ts',
+    ),
+    'a JWT with a hand-written signature is not a bearer token anyone accepts',
+  );
+  const shortService = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ role: 'service_role' })}.c2lnbmF0dXJl`;
+  assert(none(`const k = "${shortService}"`), 'nor a service_role one');
+  assert(
+    scanSource(`const k = "${fakeJwt('service_role')}"`, 'src/a.ts')[0]?.id ===
+      'supabase_service_role',
+    'a signed service_role JWT is still critical',
+  );
 }
 
 console.log(`\n${fail === 0 ? '✅' : '❌'}  ${pass} passed, ${fail} failed\n`);

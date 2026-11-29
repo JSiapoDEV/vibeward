@@ -138,6 +138,10 @@ export function realEnvValues(content: string, { sample = false } = {}): string[
     const words = name.toUpperCase().split('_').filter(Boolean);
     if (!words.some((w) => SECRET_WORD.has(w))) continue;
     if (NOT_THE_SECRET.has(words[words.length - 1]!)) continue;
+    // A public key is public by definition: `VAPID_PUBLIC_KEY`, `STRIPE_PUBLISHABLE_KEY`. Only
+    // when it is the key that is called public — `NEXT_PUBLIC_STRIPE_SECRET_KEY` is a secret
+    // that ships to the browser, and the framework prefix does not make it any less of one.
+    if (/(?:^|_)(?:PUBLIC|PUBLISHABLE)_KEY$/i.test(name)) continue;
     if (isPlaceholder(value) || NOT_SECRET_VALUE.test(value)) continue;
     // A path to a key file is not the key.
     if (/^(?:\.{0,2}\/|~\/|[A-Za-z]:\\)/.test(value)) continue;

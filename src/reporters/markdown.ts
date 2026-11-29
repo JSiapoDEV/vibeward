@@ -16,6 +16,22 @@ import { WEB_CHECKS } from '../checks/web.js';
 
 const SEV_ORDER: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
+/** Places of a grouped finding the report names; the JSON and the SARIF carry all of them. */
+const MAX_PLACES = 20;
+
+/**
+ * What one place of a group is called: the names its label has where the group's label reads
+ * `…` — the policy and the table — instead of the whole sentence again.
+ */
+function namesOf(label: string, groupLabel: string): string {
+  const mine = label.split(/(`[^`]*`)/);
+  const names = groupLabel
+    .split(/(`[^`]*`)/)
+    .map((part, i) => (part === '`…`' ? mine[i] : undefined))
+    .filter((n): n is string => Boolean(n));
+  return names.length > 0 ? ` — ${names.join(' · ')}` : '';
+}
+
 export type SeverityCounts = Record<Severity, number>;
 
 export interface ReportInput {
@@ -384,8 +400,21 @@ export function buildReport({
     sorted.forEach((f, i) => {
       md += `### ${i + 1}. ${t.sevHeading[f.severity]} — ${f.label}\n\n`;
       if (f.cwe) md += `**${t.fClassification}:** ${f.cwe}\n\n`;
-      if (f.source) md += `**${t.fWhere}:** ${f.source}\n\n`;
-      if (f.evidence) md += `**${t.fEvidence}:** ${f.evidence}\n\n`;
+      if (f.instances) {
+        md += `**${t.fPlaces(f.instances.length)}:**\n\n`;
+        for (const p of f.instances.slice(0, MAX_PLACES)) {
+          const what = namesOf(p.label, f.label);
+          const proof = p.evidence ? ` — ${p.evidence}` : '';
+          md += `- ${p.source ?? '—'}${what}${proof}\n`;
+        }
+        if (f.instances.length > MAX_PLACES) {
+          md += `\n${t.fMorePlaces(f.instances.length - MAX_PLACES)}\n`;
+        }
+        md += '\n';
+      } else {
+        if (f.source) md += `**${t.fWhere}:** ${f.source}\n\n`;
+        if (f.evidence) md += `**${t.fEvidence}:** ${f.evidence}\n\n`;
+      }
       if (f.exploit) md += `**${t.fExploit}:** ${f.exploit}\n\n`;
       if (f.impact) md += `**${t.fImpact}:** ${f.impact}\n\n`;
       md += `**${t.fWhy}:** ${f.why}\n\n`;

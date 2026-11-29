@@ -74,7 +74,7 @@ function everyFinding(): Finding[] {
       consoleErrors: [{ type: 'error', text: 'boom' }] as never,
     }),
     ...scanText(`const k = "${fakeJwt('service_role')}"`, 'bundle.js'),
-    ...scanSource(`const s = "sk_live_${'a'.repeat(30)}"`, 'src/pay.ts'),
+    ...scanSource(`const s = "sk_live_${'F4keKey9'.repeat(4)}"`, 'src/pay.ts'),
     ...analyzeMigrations([
       {
         path: '001.sql',

@@ -31,6 +31,8 @@ export interface CiSummaryInput {
 const ORDER: Severity[] = ['critical', 'high', 'medium', 'low'];
 /** Findings listed by name. Past this the issue is a wall, and the report has the rest. */
 const MAX_FINDINGS = 25;
+/** Files named under a grouped finding, as under a pending item. */
+const MAX_FILES = 8;
 
 const T = {
   en: {
@@ -90,7 +92,21 @@ export function ciSummary(input: CiSummaryInput): string {
     else {
       md += `### ${t.findings}\n\n`;
       for (const f of security.slice(0, MAX_FINDINGS)) {
-        md += `- [ ] ${t.sev[f.severity]} — ${f.label}${f.source ? ` (\`${f.source}\`)` : ''}\n`;
+        if (!f.instances) {
+          md += `- [ ] ${t.sev[f.severity]} — ${f.label}${f.source ? ` (\`${f.source}\`)` : ''}\n`;
+          continue;
+        }
+        // A grouped finding: its files go on the line below, without line numbers, so the
+        // Action's tick holds while the list does not grow — the same rule as a pending item.
+        const files = [
+          ...new Set(f.instances.map((p) => p.source?.split(/:\d| @ /)[0] ?? '')),
+        ].filter(Boolean);
+        md += `- [ ] ${t.sev[f.severity]} — ${f.label}\n`;
+        if (files.length > 0) {
+          const shown = files.slice(0, MAX_FILES).map((file) => `\`${file}\``);
+          const more = files.length - shown.length;
+          md += `  ${t.files}: ${shown.join(', ')}${more > 0 ? (input.lang === 'es' ? ` y ${more} más` : ` and ${more} more`) : ''}\n`;
+        }
       }
       if (security.length > MAX_FINDINGS) md += `\n${t.more(security.length - MAX_FINDINGS)}\n`;
       md += '\n';

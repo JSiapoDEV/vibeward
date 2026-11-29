@@ -441,7 +441,7 @@ export function builderPrompt(
   const lines = [t.promptHead, ''];
   if (fixes.length > 0) {
     lines.push(t.promptFix);
-    fixes.forEach((f, i) => lines.push(`${i + 1}. ${f.label}${f.source ? ` (${f.source})` : ''}`));
+    fixes.forEach((f, i) => lines.push(`${i + 1}. ${f.label}${whereOf(f, lang)}`));
     lines.push('');
   }
   if (reviews.length > 0) {
@@ -453,6 +453,17 @@ export function builderPrompt(
     });
   }
   return lines.join('\n').trim();
+}
+
+/** ` (file)` after a finding in the builder prompt; every file, for a grouped one. */
+function whereOf(f: Finding, lang: Lang): string {
+  if (!f.instances) return f.source ? ` (${f.source})` : '';
+  const files = [...new Set(f.instances.map((p) => p.source?.split(/:\d| @ /)[0] ?? ''))].filter(
+    Boolean,
+  );
+  const more = files.length - MAX_FILES;
+  const tail = more > 0 ? (lang === 'es' ? ` y ${more} más` : ` and ${more} more`) : '';
+  return files.length > 0 ? ` (${files.slice(0, MAX_FILES).join(', ')}${tail})` : '';
 }
 
 /** The files a report names; the rest are counted, and the JSON carries them all. */

@@ -55,6 +55,60 @@ function mask(s: string): string {
   return `${s.slice(0, 8)}…${s.slice(-4)}`;
 }
 
+/**
+ * Shaped like a key a machine generated, not like text a person wrote.
+ *
+ * Measured on 27 public apps built with Lovable, v0 and Bolt, the vendor prefixes alone were
+ * not enough: `sk-` matched URL slugs in a sitemap (`sk-coffee-ltd-limassol`), `re_` matched
+ * foreign-key names (`re_sale_items_user_id_fkey`), and `sk-ant-` matched invented keys in
+ * tests (`sk-ant-abcdefghijklmnopqrstuvwxyz0123456789`). A generated key is none of those:
+ *
+ * - it has letters and digits — the chance that 20 random base-62 characters hold no digit is
+ *   under 3%, and the keys checked here are far longer than 20;
+ * - in a base-62 alphabet (`mixedCase`), it has upper- and lower-case letters;
+ * - it holds no run a person typed: six characters in a row (`abcdef`, `123456`) or one repeated;
+ * - it carries no stand-in word (`your`, `example`, `xxxx`, `<…>`, `${…}`).
+ *
+ * `body` is the key without its vendor prefix.
+ */
+export function generatedKey(body: string, { mixedCase = true } = {}): boolean {
+  if (body.length < 16) return false;
+  if (!/\d/.test(body) || !/[A-Za-z]/.test(body)) return false;
+  if (mixedCase && (!/[a-z]/.test(body) || !/[A-Z]/.test(body))) return false;
+  if (
+    /your|example|sample|placeholder|dummy|changeme|replace|insert|x{4}|\.\.\.|<|\$\{|\*{3}/i.test(
+      body,
+    )
+  )
+    return false;
+  let run = 1;
+  let same = 1;
+  for (let i = 1; i < body.length; i++) {
+    run = body.charCodeAt(i) === body.charCodeAt(i - 1) + 1 ? run + 1 : 1;
+    same = body[i] === body[i - 1] ? same + 1 : 1;
+    if (run >= 6 || same >= 6) return false;
+  }
+  return true;
+}
+
+/** `key` with its prefix cut off, or null when the rest is not shaped like a generated key. */
+function keyAfter(prefix: RegExp, key: string, mixedCase = true): string | null {
+  const body = key.replace(prefix, '');
+  return generatedKey(body, { mixedCase }) ? body : null;
+}
+
+/**
+ * A signed JWT: HS256, the smallest signature in use, is 32 bytes — 43 base64url characters.
+ * A shorter third part is a JWT someone wrote by hand for a test, and no server accepts it.
+ */
+function signedJwt(jwt: string): boolean {
+  return (jwt.split('.')[2]?.length ?? 0) >= 43;
+}
+
+/** A value written as a stand-in or filled in later, never a literal credential. */
+const TEMPLATED =
+  /\$\{|\{\{|^\$[A-Za-z_]|^<[^>]*>$|^\[[^\]]*\]$|^%s$|^\*+$|^x{3,}$|^(?:password|passwd|pass|pwd|secret|changeme)$|your[-_]?pass/i;
+
 const JWT_RE = /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
 // New-format Supabase keys (2025+): sb_publishable_ is public; sb_secret_ bypasses RLS.
 const SB_PUBLISHABLE_RE = /\bsb_publishable_[A-Za-z0-9_-]{20,}\b/;
@@ -75,7 +129,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     cwe: 'CWE-798',
     regex: new RegExp(JWT_RE.source, 'g'),
     validate: (match) =>
-      decodeJwtRole(match) === 'service_role' ? { role: 'service_role' } : null,
+      decodeJwtRole(match) === 'service_role' && signedJwt(match) ? { role: 'service_role' } : null,
     exploit:
       'The service_role key is in the client bundle. Anyone can extract it and hit the Supabase REST/GraphQL API with full privileges, bypassing every RLS policy — read, modify or delete any table.',
     why: 'This is the single most dangerous exposure possible. It grants total database access to anyone who views the page, regardless of your security rules. Rotate it today.',
@@ -98,6 +152,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     check: 6,
     cwe: 'CWE-798',
     regex: new RegExp(SB_SECRET_RE.source, 'g'),
+    validate: (match) => (keyAfter(/^sb_secret_/, match) ? {} : null),
     exploit:
       'sb_secret_ is the new-format service key: it bypasses every RLS policy. Anyone who reads the bundle gets full read/write/delete on the database through the REST/GraphQL API.',
     why: 'The most dangerous exposure possible — total database access regardless of your policies. Rotate it now and keep it server-side only.',
@@ -124,6 +179,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     // is simply wrong about one of them. Found scanning a real site that shipped both, where
     // the test key was described in the same words as the live one beside it.
     regex: /\b(sk|rk)_live_[A-Za-z0-9]{20,}\b/g,
+    validate: (match) => (keyAfter(/^[sr]k_live_/, match) ? {} : null),
     exploit:
       'With this key an attacker can create charges, issue refunds to their own cards and read your customer and payment records via the Stripe API.',
     why: 'A leaked Stripe secret key can drain money and expose payment data. It must never leave the server. Rotate it immediately.',
@@ -142,6 +198,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     check: 2,
     cwe: 'CWE-798',
     regex: /\b(sk|rk)_test_[A-Za-z0-9]{20,}\b/g,
+    validate: (match) => (keyAfter(/^[sr]k_test_/, match) ? {} : null),
     exploit:
       'Anyone reading the bundle can drive your Stripe account in test mode: read test customers, payments and products, and create fake charges that pollute your data.',
     why: 'A test key moves no real money, so this is not an emergency. It is two things: your test-mode data is readable, and — the part that matters — a secret key reached the browser bundle at all. The same deploy path carries the live one. Move it server-side and check that the `sk_live_` key did not travel the same way.',
@@ -162,7 +219,8 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     // `sk-ant-` is Anthropic's and `sk-or-` is OpenRouter's; both have their own rule. Without
     // the lookahead every Anthropic key was reported twice, once under the wrong vendor.
     regex: /\bsk-(?!ant-|or-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/g,
-    validate: (match) => (match.startsWith('sk_') ? null : { key: mask(match) }),
+    validate: (match) =>
+      keyAfter(/^sk-(?:proj-|svcacct-|admin-)?/, match) ? { key: mask(match) } : null,
     exploit:
       'Anyone can use this key to run models on your account until your quota or billing limit is hit.',
     why: 'Leaked OpenAI keys have run up bills of thousands of dollars. Revoke and regenerate.',
@@ -181,7 +239,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     check: 2,
     cwe: 'CWE-798',
     regex: /\bsk-or-v1-[A-Za-z0-9]{40,}\b/g,
-    validate: (match) => ({ key: mask(match) }),
+    validate: (match) => (keyAfter(/^sk-or-v1-/, match, false) ? { key: mask(match) } : null),
     exploit:
       'Anyone can use this key to call any OpenRouter model on your credits until they run out.',
     why: 'Revoke it at openrouter.ai/settings/keys and create a new one.',
@@ -199,6 +257,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     check: 2,
     cwe: 'CWE-798',
     regex: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
+    validate: (match) => (keyAfter(/^sk-ant-(?:[a-z]+\d\d-)?/, match) ? {} : null),
     exploit: 'Anyone can spend against your Anthropic account using this key.',
     why: 'Unauthorized spend against your account. Revoke it in the console.',
     references: [CWE_798],
@@ -291,6 +350,14 @@ export const SECRET_PATTERNS: SecretPattern[] = [
       /\b(postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss):\/\/[^\s:'"]+:[^\s@'"]+@[^\s/'"]+/gi,
     validate: (match) => {
       if (/:(your|password|pass|user)@/i.test(match)) return null;
+      // Documentation and templates write a stand-in where the password goes: `<PASSWORD>`,
+      // `[YOUR-PASSWORD]`, `${POSTGRES_PASSWORD}`, `$DB_PASS`. Found in 5 of the 5 connection
+      // strings reported as critical across 27 public apps; none of them held a password.
+      const parts = /^[^:]+:\/\/([^:]*):(.*)@([^@]*)$/.exec(match);
+      if (parts && [parts[1], parts[2], parts[3]].some((p) => TEMPLATED.test(p!))) return null;
+      // A host starts with a letter, a digit or `[` (IPv6). `#g` is the end of a sed command
+      // that redacts connection strings, quoted in a README: a pattern, not a database.
+      if (parts && !/^[A-Za-z0-9[]/.test(parts[3]!)) return null;
       // A database on this machine — the dev container, the test database — is reachable only
       // from here. Its password is a local convenience, not a credential anyone outside holds.
       const host = /@\[?([^\]:/?\s'"]+)/.exec(match)?.[1]?.toLowerCase() ?? '';
@@ -316,6 +383,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     check: 2,
     cwe: 'CWE-798',
     regex: /\bre_[A-Za-z0-9_]{20,}\b/g,
+    validate: (match) => (keyAfter(/^re_/, match) ? {} : null),
     exploit: 'Anyone can send email from your verified domain — phishing or spam at your cost.',
     why: 'Rotate it.',
     references: [CWE_798],
@@ -366,7 +434,11 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     severity: 'critical',
     check: 3,
     cwe: 'CWE-321',
-    regex: /-----BEGIN (RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/g,
+    // The header alone is code that handles keys — stripping it, prepending it, documenting it.
+    // A key has a body: base64 right after the header, past newlines (real or `\n`-escaped),
+    // quotes and `+` of a string split across lines, and an optional `Proc-Type:` header.
+    regex:
+      /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----(?:\\[rn]|[\s"'`+,]){0,40}(?:[A-Za-z-]+: [^\n\\]*(?:\\n|\n)+)*[A-Za-z0-9+/]{40,}/g,
     exploit:
       'A private key in client code can be used to impersonate your service, decrypt traffic or sign as you.',
     why: 'Any exposed private key must be treated as compromised and replaced.',
@@ -505,6 +577,7 @@ function looksGenerated(value: string): boolean {
   // scan reported `Authorization: Bearer i18next.…` off a translation bundle, at high
   // severity, on somebody's production site. A token is one opaque run or it is a JWT.
   if (value.includes('.') && !JWT_SHAPE.test(value)) return false;
+  if (JWT_SHAPE.test(value) && !signedJwt(value)) return false;
   return true;
 }
 
