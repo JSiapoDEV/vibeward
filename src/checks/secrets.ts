@@ -75,21 +75,37 @@ export function generatedKey(body: string, { mixedCase = true } = {}): boolean {
   if (body.length < 16) return false;
   if (!/\d/.test(body) || !/[A-Za-z]/.test(body)) return false;
   if (mixedCase && (!/[a-z]/.test(body) || !/[A-Z]/.test(body))) return false;
-  if (
-    /your|example|sample|placeholder|dummy|changeme|replace|insert|x{4}|\.\.\.|<|\$\{|\*{3}/i.test(
-      body,
-    )
-  )
-    return false;
+  return !typedByHand(body);
+}
+
+/** Words that stand in for a key in documentation, examples and tests. */
+const STAND_IN =
+  /your|example|sample|placeholder|dummy|changeme|replace|insert|x{4}|\.\.\.|<|\$\{|\*{3}/i;
+
+/**
+ * Written by a person, whatever its format: a run of six (`abcdef`, `123456`, `000000`) or a
+ * stand-in word. Checked on every vendor key, including the fixed-length ones — a test file's
+ * `ghp_SECRET000000000000000000` has the exact shape of a GitHub token. The chance that a run
+ * of six turns up in a random 36-character key is about one in thirty million.
+ */
+export function typedByHand(value: string): boolean {
+  if (STAND_IN.test(value)) return true;
   let run = 1;
   let same = 1;
-  for (let i = 1; i < body.length; i++) {
-    run = body.charCodeAt(i) === body.charCodeAt(i - 1) + 1 ? run + 1 : 1;
-    same = body[i] === body[i - 1] ? same + 1 : 1;
-    if (run >= 6 || same >= 6) return false;
+  for (let i = 1; i < value.length; i++) {
+    run = value.charCodeAt(i) === value.charCodeAt(i - 1) + 1 ? run + 1 : 1;
+    same = value[i] === value[i - 1] ? same + 1 : 1;
+    if (run >= 6 || same >= 6) return true;
   }
-  return true;
+  return false;
 }
+
+/**
+ * Names that can never be a real server: the domains reserved for documentation and tests
+ * (RFC 2606, RFC 6761). A connection string pointing at one is an example.
+ */
+export const RESERVED_HOST =
+  /(?:^|\.)example\.(?:com|org|net)$|\.(?:test|example|invalid|localhost)$/i;
 
 /** `key` with its prefix cut off, or null when the rest is not shaped like a generated key. */
 function keyAfter(prefix: RegExp, key: string, mixedCase = true): string | null {
@@ -358,6 +374,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
       // A host starts with a letter, a digit or `[` (IPv6). `#g` is the end of a sed command
       // that redacts connection strings, quoted in a README: a pattern, not a database.
       if (parts && !/^[A-Za-z0-9[]/.test(parts[3]!)) return null;
+      if (parts && RESERVED_HOST.test(parts[3]!.replace(/[:/?].*$/, ''))) return null;
       // A database on this machine — the dev container, the test database — is reachable only
       // from here. Its password is a local convenience, not a credential anyone outside holds.
       const host = /@\[?([^\]:/?\s'"]+)/.exec(match)?.[1]?.toLowerCase() ?? '';
@@ -569,7 +586,7 @@ const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
 /** Enough variety to be a generated credential rather than a word or a repeated character. */
 function looksGenerated(value: string): boolean {
-  if (value.length < 20 || PLACEHOLDER.test(value)) return false;
+  if (value.length < 20 || PLACEHOLDER.test(value) || typedByHand(value)) return false;
   if (new Set(value).size < 8) return false;
   if (!/\d/.test(value) || !/[A-Za-z]/.test(value)) return false;
   // A dotted value is only credential-shaped when it is a JWT. The charset here has to allow
@@ -761,6 +778,14 @@ function assignedLiteral(raw: string): string | null {
   return /["'`]([^"'`]+)["'`]\s*$/.exec(raw)?.[1] ?? null;
 }
 
+/** Rules whose match is not a key: a sentence, a URL, a PEM block, a JWT's JSON. */
+const HAND_CHECK_EXEMPT = new Set([
+  'generic_secret_assign',
+  'db_connection_string',
+  'private_key_block',
+  'supabase_service_role',
+]);
+
 function* matchSecrets(text: string): Generator<RawMatch> {
   // Every value a specific rule already named. The generic `api_key = "…"` rule exists for
   // secrets nothing else recognises; firing it again on a key a vendor rule just reported is
@@ -777,6 +802,7 @@ function* matchSecrets(text: string): Generator<RawMatch> {
     while ((m = pat.regex.exec(text)) !== null) {
       const raw = m[0];
       let extra: Record<string, string> = {};
+      if (!HAND_CHECK_EXEMPT.has(pat.id) && typedByHand(raw)) continue;
       if (pat.validate) {
         const v = pat.validate(raw);
         if (!v) continue;

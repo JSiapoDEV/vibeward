@@ -155,11 +155,13 @@ console.log('\n1. Secret detection');
     'detects OpenAI key',
   );
   assert(
-    scanText(`aws = "AKIA${'A'.repeat(16)}"`, 'b.js').some((f) => f.id === 'aws_access_key'),
+    scanText(`aws = "AKIA${'F4KEK3Y9F4KEK3Y9'}"`, 'b.js').some((f) => f.id === 'aws_access_key'),
     'detects AWS access key',
   );
   assert(
-    scanText(`token = "ghp_${'a'.repeat(36)}"`, 'b.js').some((f) => f.id === 'github_token'),
+    scanText(`token = "ghp_${'F4keKey9'.repeat(4)}Ab1c"`, 'b.js').some(
+      (f) => f.id === 'github_token',
+    ),
     'detects GitHub token',
   );
   assert(
@@ -1994,7 +1996,7 @@ console.log('\n37. Secret detection — precision, checked against real deployed
 
   // (b) In a minified bundle one identifier holds a dozen unrelated strings. Taking each
   //     assignment on sight produced `Authorization: Bearer i18n…` from a translation blob.
-  const ambiguous = `var B="i18nStrings0123456789abcdef";var B="${realToken}";fetch("/x",{headers:{Authorization:"Bearer ".concat(B)}})`;
+  const ambiguous = `var B="i18nStrings9f3a7c2e5b1d8";var B="${realToken}";fetch("/x",{headers:{Authorization:"Bearer ".concat(B)}})`;
   assert(
     !scanText(ambiguous, 'b.js').some((f) => f.id === 'hardcoded_bearer'),
     'two candidate literals for one identifier is unknowable, so nothing is claimed',
@@ -3869,7 +3871,7 @@ console.log('\n52. An env file is judged by what is in it, not by what it is cal
 
   const real = [
     'DB_PASSWORD=Kq9!vR2mZx',
-    'DATABASE_URL="postgres://app:Kq9!vR2mZx@db.example.org/app"',
+    'DATABASE_URL="postgres://app:Kq9!vR2mZx@db.prod-cluster.net/app"',
     'export JWT_SECRET=4f9c2e7a1b8d6c3e5f0a9b8c7d6e5f4a',
     'PORT=3000',
   ].join('\r\n');
@@ -4132,6 +4134,26 @@ console.log('\n54. A secret has to be shaped like one');
     'a key called public is public; a secret behind a NEXT_PUBLIC_ prefix is still a secret',
   );
 
+  assert(
+    none(`const t = "ghp_${'SECRET'}${'0'.repeat(30)}"`, 'src/alerts.test.ts') &&
+      none(`const t = "ghp_${'abcdefghijklmnopqrstuvwxyz0123456789'}"`, 'src/report.test.ts'),
+    'a GitHub token typed by hand is not one, though its length is right',
+  );
+  assert(
+    none(`aws_access_key_id = ${['AKIA', 'IOSFODNN7', 'EXAMPLE'].join('')}`, 'docs/aws.md'),
+    "AWS's own documentation key is not a leaked key",
+  );
+  assert(
+    scanSource(`const t = "ghp_${'F4keKey9'.repeat(4)}Ab1c"`, 'src/a.ts')[0]?.id === 'github_token',
+    'a GitHub token with a generated shape is still found',
+  );
+  assert(
+    none('DATABASE_URL=postgres://user:s3cr3tPassw0rd@example.invalid:5432/app', 'test/x.ts') &&
+      none('DATABASE_URL=postgres://user:s3cr3tPassw0rd@db.example.com:5432/app', 'docs/x.md') &&
+      none('DATABASE_URL=postgres://user:s3cr3tPassw0rd@db.staging.test/app', 'test/x.ts'),
+    'a connection string to a domain reserved for examples and tests holds no credential',
+  );
+
   const b64 = (o: unknown): string => Buffer.from(JSON.stringify(o)).toString('base64url');
   const handMade = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: 'user-1' })}.c2lnbmF0dXJl`;
   assert(
@@ -4151,6 +4173,21 @@ console.log('\n54. A secret has to be shaped like one');
 }
 
 console.log('\n55. Migrations are judged by what they leave behind');
+{
+  // A migration Bolt set aside never ran: what it would have done is not in the database.
+  const dir = mkdtempSync(join(tmpdir(), 'vibeward-discarded-'));
+  const view = 'CREATE OR REPLACE VIEW user_emails AS SELECT u.id, u.email FROM auth.users u;';
+  mkdirSync(join(dir, '.bolt', 'supabase_discarded_migrations'), { recursive: true });
+  mkdirSync(join(dir, 'supabase', 'migrations'), { recursive: true });
+  writeFileSync(join(dir, '.bolt', 'supabase_discarded_migrations', '001.sql'), view);
+  writeFileSync(join(dir, 'supabase', 'migrations', '002.sql'), view);
+  const read = scanFolder(dir, null).migrations.map((m) => m.path.split(/[\\/]/).join('/'));
+  assert(
+    !read.some((p) => p.includes('discarded')) && read.includes('supabase/migrations/002.sql'),
+    'a discarded Bolt migration is not read as the schema; the same SQL in supabase/migrations is',
+  );
+  rmSync(dir, { recursive: true, force: true });
+}
 {
   // Every name below is invented. Files are given out of order on purpose: they apply by name.
   const run = (...sql: string[]) =>

@@ -8,7 +8,7 @@
 // was never looked at, and `production.env` was not recognised as an env file at all. People
 // name these files however they like; what is written in them is the part that leaks.
 
-import { isPublicByDesign } from './secrets.js';
+import { RESERVED_HOST, isPublicByDesign } from './secrets.js';
 
 /** `.env`, `.env.<anything>` and `<anything>.env`. */
 export function isEnvFile(base: string): boolean {
@@ -129,7 +129,7 @@ export function realEnvValues(content: string, { sample = false } = {}): string[
     // the database is on this machine, which is what vibeward already says of connection strings.
     const inUrl = urlCredential(value);
     if (inUrl !== null) {
-      const local = LOCAL_HOST.test(inUrl.host);
+      const local = LOCAL_HOST.test(inUrl.host) || RESERVED_HOST.test(inUrl.host);
       const real = !isPlaceholder(inUrl.password) && (!sample || looksGenerated(inUrl.password));
       if (real && !local) names.push(name);
       continue;
