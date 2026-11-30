@@ -200,6 +200,8 @@ export interface SqlFunction {
   bodyStart: number;
   /** Where the `CREATE` keyword is. */
   index: number;
+  /** Where the statement ends: past the body and the attributes after it. */
+  end: number;
 }
 
 const CREATE_FUNCTION =
@@ -274,6 +276,7 @@ export function parseFunctions(sql: string): SqlFunction[] {
       body: text.slice(bodyStart, bodyEnd),
       bodyStart,
       index: m.index,
+      end,
     });
     CREATE_FUNCTION.lastIndex = end;
   }

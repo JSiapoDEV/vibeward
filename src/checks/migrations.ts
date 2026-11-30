@@ -124,13 +124,15 @@ function alwaysTrue(expr: string): boolean {
 const CREATE_POLICY =
   /\bcreate\s+policy\s+("[^"]+"|\w+)\s+on\s+((?:"[^"]+"|\w+)\s*\.\s*)?("[^"]+"|\w+)/gi;
 
-function analyzeOpenPolicies(files: SqlFile[]): Finding[] {
+function analyzeOpenPolicies(files: SqlFile[], state?: MigrationState): Finding[] {
   const findings: Finding[] = [];
   for (const { path, content } of files) {
     const text = blankComments(content);
     CREATE_POLICY.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = CREATE_POLICY.exec(text)) !== null) {
+      // Dropped or replaced by a later migration: what it allowed is no longer allowed.
+      if (!livePolicy(state, path, m.index)) continue;
       const end = statementEnd(text, m.index);
       // Everything after `ON table`, so a policy named "anyone to select" is not read as roles.
       const rest = text.slice(m.index + m[0].length, end);
@@ -324,10 +326,17 @@ function dynamicSqlFinding(
   };
 }
 
-function analyzeDynamicSql(files: SqlFile[], revoked: ReturnType<typeof revokedRoles>): Finding[] {
+function analyzeDynamicSql(
+  files: SqlFile[],
+  revoked: ReturnType<typeof revokedRoles>,
+  state?: MigrationState,
+): Finding[] {
   const findings: Finding[] = [];
   for (const { path, content } of files) {
     for (const fn of parseFunctions(content)) {
+      // Only the body that survives: a later CREATE OR REPLACE rewrote this one.
+      const survives = state?.functions.get(fnKey(fn.schema, fn.name))?.body;
+      if (state && (survives?.path !== path || survives.index !== fn.index)) continue;
       if (fn.language !== null && fn.language !== 'plpgsql') continue;
       const names = fn.params
         .filter((p) => isTextType(p.type))
@@ -379,7 +388,7 @@ const POLICY_HEAD =
   /\b(?:create|alter)\s+policy\s+("[^"]+"|\w+)\s+on\s+((?:"[^"]+"|\w+)\s*\.\s*)?("[^"]+"|\w+)/gi;
 const USER_METADATA = /user_metadata|raw_user_meta_data/i;
 
-function analyzeUserMetadataPolicies(files: SqlFile[]): Finding[] {
+function analyzeUserMetadataPolicies(files: SqlFile[], state?: MigrationState): Finding[] {
   const findings: Finding[] = [];
   const seen = new Set<string>();
   for (const { path, content } of files) {
@@ -392,6 +401,11 @@ function analyzeUserMetadataPolicies(files: SqlFile[]): Finding[] {
       if (!hit) continue;
       const table = bareName(m[3]) ?? '';
       const policy = bareName(m[1]) ?? '';
+      // Only a policy still in place at the end; a CREATE must be the version that survives.
+      const key = policyKey(tableKey(m[2]?.replace(/\s*\.\s*$/, ''), table), policy);
+      // An ALTER of a policy created before these files is still judged; a dropped one is not.
+      if (state?.gone.has(key)) continue;
+      if (state && /^create/i.test(m[0]) && !livePolicy(state, path, m.index)) continue;
       if (seen.has(`${table}/${policy}`)) continue;
       seen.add(`${table}/${policy}`);
       // Quote from the clause that holds the reference, so the evidence reads as SQL rather
@@ -544,44 +558,6 @@ function analyzeViews(files: SqlFile[], flagAll: boolean): Finding[] {
   return findings;
 }
 
-const CREATE_TABLE = /create\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?["'`]?(\w+)["'`]?/gi;
-const ENABLE_RLS =
-  /alter\s+table\s+(?:public\.)?["'`]?(\w+)["'`]?\s+enable\s+row\s+level\s+security/gi;
-/**
- * Turning protection off on a table that already has it. Distinct from `CREATE TABLE` without
- * RLS: that is a gap someone left, this is a decision someone made, and it is the exact shape
- * of "just disable RLS so the query works". A table can only be disabled if it was protected,
- * so this is always a regression and never a starting state.
- */
-/**
- * Every form the real tools emit. `ALTER TABLE ONLY "public"."profiles"` is what `pg_dump`
- * writes, `IF EXISTS` is what a defensive migration writes, and a quoted schema is what
- * Supabase Studio writes — a pattern that only handled the bare `public.` prefix missed all
- * three, which between them cover most migrations that are not typed by hand.
- */
-const QUALIFIED = '(?:["\'`]?\\w+["\'`]?\\s*\\.\\s*)?["\'`]?(\\w+)["\'`]?';
-const DISABLE_RLS = new RegExp(
-  `alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?${QUALIFIED}\\s+disable\\s+row\\s+level\\s+security`,
-  'gi',
-);
-
-/**
- * Dropping a policy leaves RLS enabled and matching nothing, which denies everyone — or, if it
- * was the last policy on a table someone then "fixes" by disabling RLS, opens everything.
- *
- * The policy name accepts a quoted string with spaces, because that is Supabase's own default:
- * the dashboard names policies things like `"Enable read access for all users"`, and a
- * name pattern that stopped at the first space could not match a single one of them.
- */
-const DROP_POLICY = new RegExp(
-  `drop\\s+policy\\s+(?:if\\s+exists\\s+)?(?:"[^"]+"|'[^']+'|\`[^\`]+\`|[\\w-]+)\\s+on\\s+(?:only\\s+)?${QUALIFIED}`,
-  'gi',
-);
-
-const SECURITY_DEFINER = /security\s+definer/gi;
-const GRANT_TO_ANON =
-  /grant\s+([\w, ]+?)\s+on\s+(?:table\s+)?(?:public\.)?["'`]?(\w+)["'`]?\s+to\s+(anon|public)\b/gi;
-
 /** True when the migration set uses the RLS model at all (so a table missing it is a real gap). */
 function usesRlsModel(files: SqlFile[]): boolean {
   return files.some((f) =>
@@ -600,160 +576,442 @@ function usesRlsModel(files: SqlFile[]): boolean {
  * (`supabaseContext`, or the migrations reference RLS). A plain Prisma/Drizzle app whose
  * DB sits behind the server does not expose tables directly, so "no RLS" is not a finding.
  */
+// ─── What the migrations leave behind ──────────────────────────────────────────────────────
+//
+// A migration history is a sequence of edits, and the database is what is left after the last
+// one. Lovable alone writes hundreds of them, and most rewrite what an earlier one did: a policy
+// is dropped and created again, a helper function is redefined, RLS is switched off to debug a
+// query and back on two migrations later. Judging each statement on its own reported all of it.
+// Measured on 27 public apps, an app got up to 1,500 findings this way, 15 of 27 "RLS switched
+// off" tables turned it back on later, and about one open policy in five had already been
+// dropped. So the statements are replayed in order — files by name, which for every migration
+// tool is the order they apply in — and only what survives the last one is reported.
+
+/**
+ * A schema-qualified name: group 1 the schema when there is one, group 2 the name. Every form
+ * the real tools emit: `ALTER TABLE ONLY "public"."profiles"` is what `pg_dump` writes, `IF
+ * EXISTS` is what a defensive migration writes, and a quoted schema is what Supabase Studio
+ * writes. Only the `public` schema is served by the API, so a table in another one (`core.x`)
+ * is not read as a table called `core`, and is left out.
+ */
+const QNAME = '(?:(["\'`]?\\w+["\'`]?)\\s*\\.\\s*)?["\'`]?(\\w+)["\'`]?';
+const CREATE_TABLE_Q = new RegExp(
+  `\\bcreate\\s+(?:(?:global\\s+|local\\s+)?(?:temp|temporary)\\s+|unlogged\\s+)?table\\s+(?:if\\s+not\\s+exists\\s+)?${QNAME}`,
+  'gi',
+);
+const DROP_TABLE_Q = /\bdrop\s+table\s+(?:if\s+exists\s+)?([^;]+)/gi;
+/**
+ * Turning protection off on a table that already has it is a decision someone made, and it is
+ * the exact shape of "just disable RLS so the query works" — reported only when no later
+ * migration turned it back on.
+ */
+const RLS_SWITCH = new RegExp(
+  `\\balter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?${QNAME}\\s+(enable|disable)\\s+row\\s+level\\s+security`,
+  'gi',
+);
+/** `EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t)` inside a loop. */
+const RLS_LOOP =
+  /\bexecute\s+format\s*\(\s*'alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\s*\.\s*)?%[Is]\s+enable\s+row\s+level\s+security/gi;
+const CREATE_POLICY_Q = new RegExp(`\\bcreate\\s+policy\\s+("[^"]+"|\\w+)\\s+on\\s+${QNAME}`, 'gi');
+/**
+ * The policy name accepts a quoted string with spaces, because that is Supabase's own default:
+ * the dashboard names policies things like `"Enable read access for all users"`.
+ */
+const DROP_POLICY_Q = new RegExp(
+  `\\bdrop\\s+policy\\s+(?:if\\s+exists\\s+)?("[^"]+"|'[^']+'|\`[^\`]+\`|[\\w-]+)\\s+on\\s+(?:only\\s+)?${QNAME}`,
+  'gi',
+);
+const RENAME_POLICY_Q = new RegExp(
+  `\\balter\\s+policy\\s+("[^"]+"|\\w+)\\s+on\\s+${QNAME}\\s+rename\\s+to\\s+("[^"]+"|\\w+)`,
+  'gi',
+);
+const DROP_FUNCTION_Q =
+  /\bdrop\s+function\s+(?:if\s+exists\s+)?((?:"[^"]+"|\w+)\s*\.\s*)?("[^"]+"|\w+)/gi;
+const ALTER_FUNCTION_Q =
+  /\balter\s+function\s+((?:"[^"]+"|\w+)\s*\.\s*)?("[^"]+"|\w+)[^;]*?\bsecurity\s+(definer|invoker)\b/gi;
+const GRANT_Q =
+  /\bgrant\s+([\w, ]+?)\s+on\s+(?:table\s+)?(?:public\.)?["'`]?(\w+)["'`]?\s+to\s+(anon|public)\b/gi;
+const REVOKE_Q =
+  /\brevoke\s+(?:grant\s+option\s+for\s+)?[\w, ]+?\s+on\s+(?:table\s+)?(?:public\.)?["'`]?(\w+)["'`]?\s+from\s+(anon|public)\b/gi;
+
+/** Where a statement is: the file, its offset in it, and the line a report points at. */
+interface Spot {
+  path: string;
+  index: number;
+  line: number;
+  evidence: string;
+}
+
+/** What is left once every migration has run. */
+export interface MigrationState {
+  /** Public tables a migration created and none dropped, where each was created. */
+  tables: Map<string, Spot>;
+  /** RLS per table, as the last statement about it left it. */
+  rls: Map<string, { on: boolean; spot: Spot }>;
+  /** Policies still in place (`schema.table/policy`), each where its live version was created. */
+  policies: Map<string, Spot>;
+  /** Policies a migration dropped and none created again (`schema.table/policy`). */
+  gone: Set<string>;
+  /** Tables (`schema.table`) that lost a policy, at the last drop. */
+  drops: Map<string, Spot>;
+  /**
+   * Functions as last defined (`schema.name`): whether they run as their owner, where that is
+   * set, and where the body that survives was written.
+   */
+  functions: Map<string, { definer: boolean; spot: Spot; body?: { path: string; index: number } }>;
+  /** Grants to anon or public still in place (`table/role`). */
+  grants: Map<string, { privileges: string; table: string; role: string; spot: Spot }>;
+}
+
+function isPublic(schema: string | undefined): boolean {
+  return !schema || bareName(schema) === 'public';
+}
+
+/** `public.orders`, `storage.objects`: policies on storage are policies too. */
+const tableKey = (schema: string | undefined, table: string) =>
+  `${(bareName(schema) ?? 'public').toLowerCase()}.${table.toLowerCase()}`;
+const policyKey = (table: string, policy: string) => `${table}/${policy}`;
+/** How a report names a table: bare in `public`, with its schema anywhere else. */
+const shown = (key: string) => key.replace(/^public\./, '');
+const fnKey = (schema: string | null | undefined, name: string) =>
+  `${(schema ?? 'public').toLowerCase()}.${name.toLowerCase()}`;
+
+/** The names a loop runs over: the quoted words in its `ARRAY[...]` or `IN (...)`. */
+function loopNames(block: string): string[] | 'all' {
+  if (/\bpg_tables\b|information_schema\s*\.\s*tables\b|\bpg_class\b/i.test(block)) return 'all';
+  const names: string[] = [];
+  for (const list of block.matchAll(/\barray\s*\[([^\]]*)\]|\bin\s*\(([^)]*)\)/gi)) {
+    for (const q of (list[1] ?? list[2] ?? '').matchAll(/'([A-Za-z_]\w*)'/g)) {
+      names.push(q[1]!.toLowerCase());
+    }
+  }
+  return names;
+}
+
+/** The `DO $$ … $$` block around `index`, or the statement there when it is not in one. */
+function enclosingBlock(text: string, index: number): string {
+  const before = text.slice(0, index);
+  const open = [...before.matchAll(/\bdo\s*(\$\w*\$)/gi)].pop();
+  if (open) {
+    const close = text.indexOf(open[1]!, open.index! + open[0].length);
+    if (close > index) return text.slice(open.index!, close);
+  }
+  return text.slice(index, statementEnd(text, index));
+}
+
+/** Every migration replayed in order. */
+export function migrationState(files: SqlFile[]): MigrationState {
+  const state: MigrationState = {
+    tables: new Map(),
+    rls: new Map(),
+    policies: new Map(),
+    gone: new Set(),
+    drops: new Map(),
+    functions: new Map(),
+    grants: new Map(),
+  };
+  const ordered = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const { path, content } of ordered) {
+    const text = blankComments(content);
+    const events: { index: number; apply: (spot: Spot) => void }[] = [];
+    const at = (re: RegExp, apply: (m: RegExpExecArray, spot: Spot) => void) => {
+      re.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text)) !== null) {
+        const found = m;
+        events.push({ index: found.index, apply: (spot) => apply(found, spot) });
+      }
+    };
+
+    at(CREATE_TABLE_Q, (m, spot) => {
+      if (!isPublic(m[1]) || /\b(?:temp|temporary)\b/i.test(m[0])) return;
+      const name = m[2]!.toLowerCase();
+      if (!state.tables.has(name)) state.tables.set(name, spot);
+    });
+    at(DROP_TABLE_Q, (m) => {
+      for (const item of m[1]!.split(',')) {
+        const q = new RegExp(`^\\s*${QNAME}`).exec(item.replace(/\b(?:cascade|restrict)\b/gi, ''));
+        if (!q || !isPublic(q[1])) continue;
+        const name = q[2]!.toLowerCase();
+        state.tables.delete(name);
+        state.rls.delete(name);
+        state.drops.delete(`public.${name}`);
+        for (const key of [...state.policies.keys()]) {
+          if (key.startsWith(`public.${name}/`)) state.policies.delete(key);
+        }
+      }
+    });
+    at(RLS_SWITCH, (m, spot) => {
+      if (!isPublic(m[1])) return;
+      state.rls.set(m[2]!.toLowerCase(), { on: m[3]!.toLowerCase() === 'enable', spot });
+    });
+    at(RLS_LOOP, (m, spot) => {
+      const names = loopNames(enclosingBlock(text, m.index));
+      for (const name of names === 'all' ? [...state.tables.keys()] : names) {
+        state.rls.set(name, { on: true, spot });
+      }
+    });
+    at(CREATE_POLICY_Q, (m, spot) => {
+      const key = policyKey(tableKey(m[2], m[3]!), bareName(m[1]) ?? '');
+      state.policies.set(key, spot);
+      state.gone.delete(key);
+    });
+    at(DROP_POLICY_Q, (m, spot) => {
+      const table = tableKey(m[2], m[3]!);
+      const key = policyKey(table, m[1]!.replace(/^["'`]|["'`]$/g, ''));
+      state.policies.delete(key);
+      state.gone.add(key);
+      state.drops.set(table, spot);
+    });
+    at(RENAME_POLICY_Q, (m) => {
+      const table = tableKey(m[2], m[3]!);
+      const from = policyKey(table, bareName(m[1]) ?? '');
+      const spot = state.policies.get(from);
+      if (!spot) return;
+      state.policies.delete(from);
+      state.policies.set(policyKey(table, bareName(m[4]) ?? ''), spot);
+    });
+    for (const fn of parseFunctions(content)) {
+      events.push({
+        index: fn.index,
+        apply: (spot) => {
+          // Point at the `SECURITY DEFINER` itself when there is one: that is the line to change.
+          const own = /\bsecurity\s+definer\b/i.exec(text.slice(fn.index, fn.end));
+          const where = own
+            ? { ...spot, line: lineAt(content, fn.index + own.index), evidence: 'SECURITY DEFINER' }
+            : spot;
+          state.functions.set(fnKey(fn.schema, fn.name), {
+            definer: fn.securityDefiner,
+            spot: where,
+            body: { path: spot.path, index: fn.index },
+          });
+        },
+      });
+    }
+    at(DROP_FUNCTION_Q, (m) => {
+      state.functions.delete(fnKey(bareName(m[1]), bareName(m[2]) ?? ''));
+    });
+    at(ALTER_FUNCTION_Q, (m, spot) => {
+      const key = fnKey(bareName(m[1]), bareName(m[2]) ?? '');
+      const body = state.functions.get(key)?.body;
+      state.functions.set(key, { definer: m[3]!.toLowerCase() === 'definer', spot, body });
+    });
+    at(GRANT_Q, (m, spot) => {
+      const table = m[2]!.toLowerCase();
+      const role = m[3]!.toLowerCase();
+      const privileges = m[1]!.replace(/\s+/g, ' ').trim();
+      state.grants.set(`${table}/${role}`, { privileges, table: m[2]!, role, spot });
+    });
+    at(REVOKE_Q, (m) => {
+      state.grants.delete(`${m[1]!.toLowerCase()}/${m[2]!.toLowerCase()}`);
+    });
+
+    events.sort((a, b) => a.index - b.index);
+    for (const e of events) {
+      const end = statementEnd(text, e.index);
+      e.apply({
+        path,
+        index: e.index,
+        line: lineAt(content, e.index),
+        evidence: text.slice(e.index, end).replace(/\s+/g, ' ').trim(),
+      });
+    }
+  }
+  return state;
+}
+
+/** True when the statement at `path`/`index` created the version of a policy that survives. */
+function livePolicy(state: MigrationState | undefined, path: string, index: number): boolean {
+  if (!state) return true;
+  for (const spot of state.policies.values()) {
+    if (spot.path === path && spot.index === index) return true;
+  }
+  return false;
+}
+
+function rlsTurnedOffFinding(name: string, path: string, line: number, evidence: string): Finding {
+  return {
+    id: `rls_turned_off_${name}`,
+    es: {
+      label: `Row Level Security se apaga en \`${name}\``,
+      exploit:
+        'En cuanto RLS se apaga, todas las políticas de la tabla dejan de aplicarse y la tabla entera queda legible — y a menudo escribible — por la API REST pública con la clave anon que viaja en el bundle del navegador.',
+      impact: `Todas las filas de \`${name}\` quedan expuestas a cualquiera que abra el sitio y mire su tráfico de red. Si la tabla guarda datos de usuarios, es una fuga de datos en curso desde que se aplicó la migración.`,
+      why: 'Desactivar RLS es el reflejo habitual cuando una consulta no devuelve filas, porque hace desaparecer el error. El error era la protección funcionando: el arreglo es una política que case con las filas previstas, por ejemplo `USING (auth.uid() = user_id)`.',
+    },
+    label: `Row Level Security is switched off on \`${name}\``,
+    severity: 'critical',
+    check: 6,
+    cwe: 'CWE-863',
+    source: `${path}:${line}`,
+    evidence: evidence,
+    exploit:
+      'Once RLS is off, every policy on the table stops applying and the whole table is readable — and often writable — through the public REST API with the anon key that ships in the browser bundle.',
+    impact: `Every row of \`${name}\` is exposed to anyone who opens the site and reads its network traffic. If the table holds user data, this is a live data leak for as long as the migration has been applied.`,
+    why: 'Disabling RLS is the usual reflex when a query returns no rows, because it makes the error go away. The error was the protection working: the fix is a policy that matches the intended rows, such as `USING (auth.uid() = user_id)`.',
+    references: ['https://supabase.com/docs/guides/database/postgres/row-level-security'],
+    meta: { table: name },
+  };
+}
+
+function policyDroppedFinding(name: string, path: string, line: number, evidence: string): Finding {
+  return {
+    id: `policy_dropped_${name}`,
+    es: {
+      label: `Se elimina una política de \`${name}\``,
+      exploit:
+        'Una tabla con RLS activada y sin políticas no casa con nada y se lo deniega a todo el mundo, lo que se lee como una app rota — y el siguiente paso habitual es desactivar RLS en lugar de volver a escribir la política.',
+      why: 'Eliminar una política solo es seguro si queda otra que conceda el acceso que la aplicación necesita. Comprueba qué queda en la tabla antes de aplicar esto.',
+    },
+    label: `A policy is dropped from \`${name}\``,
+    severity: 'medium',
+    check: 6,
+    cwe: 'CWE-863',
+    source: `${path}:${line}`,
+    evidence: evidence,
+    exploit:
+      'A table with RLS enabled and no policies matches nothing and denies everyone, which reads as a broken app — and the usual next step is to disable RLS rather than to write the policy back.',
+    why: 'Dropping a policy is only safe when another one still grants the access the app needs. Check what remains on the table before applying this.',
+    references: ['https://supabase.com/docs/guides/database/postgres/row-level-security'],
+    meta: { table: name },
+  };
+}
+
+function securityDefinerFinding(path: string, line: number): Finding {
+  return {
+    id: 'security_definer',
+    es: {
+      label: 'Una función se ejecuta como su propietario (`SECURITY DEFINER`)',
+      exploit:
+        'Una función SECURITY DEFINER se ejecuta con los privilegios de quien la definió, saltándose RLS. Si cualquiera puede llamarla y no está bien acotada, puede filtrar o modificar datos.',
+      why: 'Revisa cada función SECURITY DEFINER: fija el `search_path`, valida las entradas y restringe quién puede ejecutarla.',
+    },
+    label: 'Function runs as its owner (`SECURITY DEFINER`)',
+    severity: 'medium',
+    check: 10,
+    cwe: 'CWE-269',
+    source: `${path}:${line}`,
+    evidence: 'SECURITY DEFINER',
+    exploit:
+      'A SECURITY DEFINER function runs with the definer’s privileges, bypassing RLS. If callable by anyone and not carefully scoped, it can leak or modify data.',
+    why: 'Review each SECURITY DEFINER function: pin `search_path`, validate inputs, and restrict who can execute it.',
+    references: ['https://cwe.mitre.org/data/definitions/269.html'],
+  };
+}
+
+function grantFinding(
+  privileges: string,
+  table: string,
+  role: string,
+  path: string,
+  line: number,
+  evidence: string,
+): Finding {
+  const writes = /\b(insert|update|delete|all)\b/i.test(privileges);
+  return {
+    id: `grant_anon_${table}`,
+    es: {
+      label: `La tabla \`${table}\` concede acceso ${writes ? 'de escritura ' : ''}al rol ${role}`,
+      exploit: writes
+        ? 'Conceder INSERT/UPDATE/DELETE a anon permite que cualquier visitante sin autenticar escriba en la tabla por la API REST pública, incluso con RLS activada si ninguna política WITH CHECK lo limita.'
+        : 'Conceder privilegios de tabla al rol anon/public amplía lo que puede alcanzar un llamante sin autenticar.',
+    },
+    label: `Table \`${table}\` grants ${writes ? 'write ' : ''}access to the ${role} role`,
+    severity: writes ? 'high' : 'medium',
+    check: 6,
+    cwe: 'CWE-863',
+    source: `${path}:${line}`,
+    evidence: evidence,
+    exploit: writes
+      ? 'Granting INSERT/UPDATE/DELETE to anon lets any unauthenticated visitor write to the table through the public REST API, even with RLS on if no WITH CHECK policy constrains it.'
+      : 'Granting table privileges to the anon/public role widens what an unauthenticated caller can reach.',
+    why: 'The anon and public roles are reachable by anyone with the public key. Grant table privileges deliberately and rely on RLS policies with `WITH CHECK` for writes.',
+    references: ['https://supabase.com/docs/guides/database/postgres/row-level-security'],
+  };
+}
+
+function missingRlsFinding(name: string, path: string, line: number): Finding {
+  return {
+    id: `rls_disabled_${name}`,
+    es: {
+      label: `La tabla \`${name}\` se crea sin Row Level Security`,
+      evidence: `No se encontró ningún \`ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY\` en las migraciones`,
+      exploit:
+        'Con RLS desactivada, la tabla es accesible por la API pública usando la clave anon — cualquier visitante puede leer (y posiblemente escribir) sus filas.',
+      why: 'Toda tabla con datos de usuarios debe activar RLS y añadir políticas acotadas al propietario. Sin RLS, las políticas no hacen nada.',
+    },
+    label: `Table \`${name}\` created without Row Level Security`,
+    severity: 'high',
+    check: 6,
+    cwe: 'CWE-863',
+    source: `${path}:${line}`,
+    evidence: `No \`ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY\` found in the migrations`,
+    exploit:
+      'With RLS disabled, the table is reachable through the public API using the anon key — any visitor can read (and possibly write) its rows.',
+    why: 'Every table with user data must enable RLS and add owner-scoped policies. Without RLS, policies do nothing.',
+    references: [
+      'https://supabase.com/docs/guides/database/postgres/row-level-security',
+      'https://cwe.mitre.org/data/definitions/863.html',
+    ],
+    meta: { table: name },
+  };
+}
+
 export function analyzeMigrations(
   files: SqlFile[],
   { supabaseContext = false }: { supabaseContext?: boolean } = {},
 ): Finding[] {
   const findings: Finding[] = [];
-  const created = new Map<string, { path: string; line: number }>();
-  const rlsEnabled = new Set<string>();
   const flagMissingRls = supabaseContext || usesRlsModel(files);
+  const state = migrationState(files);
 
-  for (const { path, content } of files) {
-    let m: RegExpExecArray | null;
+  for (const [name, { on, spot }] of state.rls) {
+    if (!on) findings.push(rlsTurnedOffFinding(name, spot.path, spot.line, spot.evidence));
+  }
 
-    CREATE_TABLE.lastIndex = 0;
-    while ((m = CREATE_TABLE.exec(content)) !== null) {
-      const name = m[1]!.toLowerCase();
-      if (!created.has(name)) created.set(name, { path, line: lineAt(content, m.index) });
-    }
-
-    ENABLE_RLS.lastIndex = 0;
-    while ((m = ENABLE_RLS.exec(content)) !== null) rlsEnabled.add(m[1]!.toLowerCase());
-
-    DISABLE_RLS.lastIndex = 0;
-    while ((m = DISABLE_RLS.exec(content)) !== null) {
-      const name = m[1]!.toLowerCase();
-      findings.push({
-        id: `rls_turned_off_${name}`,
-        es: {
-          label: `Row Level Security se apaga en \`${name}\``,
-          exploit:
-            'En cuanto RLS se apaga, todas las políticas de la tabla dejan de aplicarse y la tabla entera queda legible — y a menudo escribible — por la API REST pública con la clave anon que viaja en el bundle del navegador.',
-          impact: `Todas las filas de \`${name}\` quedan expuestas a cualquiera que abra el sitio y mire su tráfico de red. Si la tabla guarda datos de usuarios, es una fuga de datos en curso desde que se aplicó la migración.`,
-          why: 'Desactivar RLS es el reflejo habitual cuando una consulta no devuelve filas, porque hace desaparecer el error. El error era la protección funcionando: el arreglo es una política que case con las filas previstas, por ejemplo `USING (auth.uid() = user_id)`.',
-        },
-        label: `Row Level Security is switched off on \`${name}\``,
-        severity: 'critical',
-        check: 6,
-        cwe: 'CWE-863',
-        source: `${path}:${lineAt(content, m.index)}`,
-        evidence: m[0].replace(/\s+/g, ' '),
-        exploit:
-          'Once RLS is off, every policy on the table stops applying and the whole table is readable — and often writable — through the public REST API with the anon key that ships in the browser bundle.',
-        impact: `Every row of \`${name}\` is exposed to anyone who opens the site and reads its network traffic. If the table holds user data, this is a live data leak for as long as the migration has been applied.`,
-        why: 'Disabling RLS is the usual reflex when a query returns no rows, because it makes the error go away. The error was the protection working: the fix is a policy that matches the intended rows, such as `USING (auth.uid() = user_id)`.',
-        references: ['https://supabase.com/docs/guides/database/postgres/row-level-security'],
-        meta: { table: name },
-      });
-    }
-
-    DROP_POLICY.lastIndex = 0;
-    while ((m = DROP_POLICY.exec(content)) !== null) {
-      const name = m[1]!.toLowerCase();
-      findings.push({
-        id: `policy_dropped_${name}`,
-        es: {
-          label: `Se elimina una política de \`${name}\``,
-          exploit:
-            'Una tabla con RLS activada y sin políticas no casa con nada y se lo deniega a todo el mundo, lo que se lee como una app rota — y el siguiente paso habitual es desactivar RLS en lugar de volver a escribir la política.',
-          why: 'Eliminar una política solo es seguro si queda otra que conceda el acceso que la aplicación necesita. Comprueba qué queda en la tabla antes de aplicar esto.',
-        },
-        label: `A policy is dropped from \`${name}\``,
-        severity: 'medium',
-        check: 6,
-        cwe: 'CWE-863',
-        source: `${path}:${lineAt(content, m.index)}`,
-        evidence: m[0].replace(/\s+/g, ' '),
-        exploit:
-          'A table with RLS enabled and no policies matches nothing and denies everyone, which reads as a broken app — and the usual next step is to disable RLS rather than to write the policy back.',
-        why: 'Dropping a policy is only safe when another one still grants the access the app needs. Check what remains on the table before applying this.',
-        references: ['https://supabase.com/docs/guides/database/postgres/row-level-security'],
-        meta: { table: name },
-      });
-    }
-
-    SECURITY_DEFINER.lastIndex = 0;
-    while ((m = SECURITY_DEFINER.exec(content)) !== null) {
-      findings.push({
-        id: 'security_definer',
-        es: {
-          label: 'Una función se ejecuta como su propietario (`SECURITY DEFINER`)',
-          exploit:
-            'Una función SECURITY DEFINER se ejecuta con los privilegios de quien la definió, saltándose RLS. Si cualquiera puede llamarla y no está bien acotada, puede filtrar o modificar datos.',
-          why: 'Revisa cada función SECURITY DEFINER: fija el `search_path`, valida las entradas y restringe quién puede ejecutarla.',
-        },
-        label: 'Function runs as its owner (`SECURITY DEFINER`)',
-        severity: 'medium',
-        check: 10,
-        cwe: 'CWE-269',
-        source: `${path}:${lineAt(content, m.index)}`,
-        evidence: 'SECURITY DEFINER',
-        exploit:
-          'A SECURITY DEFINER function runs with the definer’s privileges, bypassing RLS. If callable by anyone and not carefully scoped, it can leak or modify data.',
-        why: 'Review each SECURITY DEFINER function: pin `search_path`, validate inputs, and restrict who can execute it.',
-        references: ['https://cwe.mitre.org/data/definitions/269.html'],
-      });
-    }
-
-    GRANT_TO_ANON.lastIndex = 0;
-    while ((m = GRANT_TO_ANON.exec(content)) !== null) {
-      const privileges = m[1]!.replace(/\s+/g, ' ').trim();
-      const writes = /\b(insert|update|delete|all)\b/i.test(privileges);
-      findings.push({
-        id: `grant_anon_${m[2]!.toLowerCase()}`,
-        es: {
-          label: `La tabla \`${m[2]}\` concede acceso ${writes ? 'de escritura ' : ''}al rol ${m[3]!.toLowerCase()}`,
-          exploit: writes
-            ? 'Conceder INSERT/UPDATE/DELETE a anon permite que cualquier visitante sin autenticar escriba en la tabla por la API REST pública, incluso con RLS activada si ninguna política WITH CHECK lo limita.'
-            : 'Conceder privilegios de tabla al rol anon/public amplía lo que puede alcanzar un llamante sin autenticar.',
-        },
-        label: `Table \`${m[2]}\` grants ${writes ? 'write ' : ''}access to the ${m[3]!.toLowerCase()} role`,
-        severity: writes ? 'high' : 'medium',
-        check: 6,
-        cwe: 'CWE-863',
-        source: `${path}:${lineAt(content, m.index)}`,
-        evidence: m[0].replace(/\s+/g, ' ').slice(0, 120),
-        exploit: writes
-          ? 'Granting INSERT/UPDATE/DELETE to anon lets any unauthenticated visitor write to the table through the public REST API, even with RLS on if no WITH CHECK policy constrains it.'
-          : 'Granting table privileges to the anon/public role widens what an unauthenticated caller can reach.',
-        why: 'The anon and public roles are reachable by anyone with the public key. Grant table privileges deliberately and rely on RLS policies with `WITH CHECK` for writes.',
-        references: ['https://supabase.com/docs/guides/database/postgres/row-level-security'],
-      });
+  // A drop is a finding only when it left the table with no policy at all: one dropped and
+  // created again, or replaced by another, changed nothing anyone needs to look at.
+  for (const [table, spot] of state.drops) {
+    const left = [...state.policies.keys()].some((k) => k.startsWith(`${table}/`));
+    if (!left) {
+      findings.push(policyDroppedFinding(shown(table), spot.path, spot.line, spot.evidence));
     }
   }
 
-  findings.push(...analyzeOpenPolicies(files));
-  findings.push(...analyzeDynamicSql(files, revokedRoles(files)));
-  findings.push(...analyzeUserMetadataPolicies(files));
+  for (const { definer, spot } of state.functions.values()) {
+    if (definer) findings.push(securityDefinerFinding(spot.path, spot.line));
+  }
+
+  for (const g of state.grants.values()) {
+    findings.push(
+      grantFinding(
+        g.privileges,
+        g.table,
+        g.role,
+        g.spot.path,
+        g.spot.line,
+        g.spot.evidence.slice(0, 120),
+      ),
+    );
+  }
+
+  // In the order a reader meets them: by file, then line.
+  const place = (f: Finding) => /^(.*):(\d+)$/.exec(f.source ?? '') ?? ['', f.source ?? '', '0'];
+  findings.sort((a, b) => {
+    const [, pa, la] = place(a);
+    const [, pb, lb] = place(b);
+    return pa! < pb! ? -1 : pa! > pb! ? 1 : Number(la) - Number(lb);
+  });
+
+  findings.push(...analyzeOpenPolicies(files, state));
+  findings.push(...analyzeDynamicSql(files, revokedRoles(files), state));
+  findings.push(...analyzeUserMetadataPolicies(files, state));
   findings.push(...analyzeViews(files, flagMissingRls));
 
-  for (const [name, loc] of created) {
-    if (flagMissingRls && !rlsEnabled.has(name)) {
-      findings.push({
-        id: `rls_disabled_${name}`,
-        es: {
-          label: `La tabla \`${name}\` se crea sin Row Level Security`,
-          evidence: `No se encontró ningún \`ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY\` en las migraciones`,
-          exploit:
-            'Con RLS desactivada, la tabla es accesible por la API pública usando la clave anon — cualquier visitante puede leer (y posiblemente escribir) sus filas.',
-          why: 'Toda tabla con datos de usuarios debe activar RLS y añadir políticas acotadas al propietario. Sin RLS, las políticas no hacen nada.',
-        },
-        label: `Table \`${name}\` created without Row Level Security`,
-        severity: 'high',
-        check: 6,
-        cwe: 'CWE-863',
-        source: `${loc.path}:${loc.line}`,
-        evidence: `No \`ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY\` found in the migrations`,
-        exploit:
-          'With RLS disabled, the table is reachable through the public API using the anon key — any visitor can read (and possibly write) its rows.',
-        why: 'Every table with user data must enable RLS and add owner-scoped policies. Without RLS, policies do nothing.',
-        references: [
-          'https://supabase.com/docs/guides/database/postgres/row-level-security',
-          'https://cwe.mitre.org/data/definitions/863.html',
-        ],
-        meta: { table: name },
-      });
+  if (flagMissingRls) {
+    for (const [name, spot] of state.tables) {
+      // Switched off on purpose is the critical finding above; never enabled is this one.
+      if (!state.rls.has(name)) findings.push(missingRlsFinding(name, spot.path, spot.line));
     }
   }
 

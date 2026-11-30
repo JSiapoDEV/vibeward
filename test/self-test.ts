@@ -3958,8 +3958,8 @@ console.log('\n52. An env file is judged by what is in it, not by what it is cal
 
 console.log('\n53. Repeated findings are one finding, and every place is kept');
 {
-  // The shape of a real migration history: the same policy dropped and created again, migration
-  // after migration, and a SECURITY DEFINER helper redefined each time. Names are invented.
+  // Three migrations, each with a SECURITY DEFINER helper of its own and policies dropped for
+  // good: what is left at the end repeats one rule in many places. Names are invented.
   const migrations = [1, 2, 3].map((n) => ({
     path: `supabase/migrations/00${n}.sql`,
     content: [
@@ -3967,7 +3967,7 @@ console.log('\n53. Repeated findings are one finding, and every place is kept');
       'ALTER TABLE orders ENABLE ROW LEVEL SECURITY;',
       `DROP POLICY IF EXISTS "own orders" ON orders;`,
       `DROP POLICY IF EXISTS "own items" ON items_${n};`,
-      'CREATE OR REPLACE FUNCTION has_role(r text) RETURNS boolean LANGUAGE sql SECURITY DEFINER AS $$ select true $$;',
+      `CREATE OR REPLACE FUNCTION has_role_${n}(r text) RETURNS boolean LANGUAGE sql SECURITY DEFINER AS $$ select true $$;`,
     ].join('\n'),
   }));
   const raw = analyzeMigrations(migrations);
@@ -3980,8 +3980,8 @@ console.log('\n53. Repeated findings are one finding, and every place is kept');
     'three SECURITY DEFINER lines are one finding with three places',
   );
   assert(
-    dropped.length === 1 && dropped[0]!.instances?.length === 6,
-    'a dropped policy on any table is one finding, every table kept as a place',
+    dropped.length === 1 && dropped[0]!.instances?.length === 4,
+    'tables left without a policy are one finding, every table kept as a place',
   );
   assert(dropped[0]!.id === 'policy_dropped', 'the group carries the rule id, not the first table');
   assert(
@@ -4147,6 +4147,139 @@ console.log('\n54. A secret has to be shaped like one');
     scanSource(`const k = "${fakeJwt('service_role')}"`, 'src/a.ts')[0]?.id ===
       'supabase_service_role',
     'a signed service_role JWT is still critical',
+  );
+}
+
+console.log('\n55. Migrations are judged by what they leave behind');
+{
+  // Every name below is invented. Files are given out of order on purpose: they apply by name.
+  const run = (...sql: string[]) =>
+    analyzeMigrations(
+      sql.map((content, i) => ({ path: `supabase/migrations/00${i + 1}.sql`, content })).reverse(),
+      { supabaseContext: true },
+    );
+  const ids = (fs: Finding[]) => fs.map((f) => f.id);
+  const table = 'CREATE TABLE notes (id uuid primary key, owner uuid);';
+  const on = 'ALTER TABLE notes ENABLE ROW LEVEL SECURITY;';
+  const off = 'ALTER TABLE notes DISABLE ROW LEVEL SECURITY;';
+
+  assert(
+    !ids(run(table + on, off, on)).includes('rls_turned_off_notes'),
+    'RLS switched off and back on later: nothing to report',
+  );
+  const stillOff = run(table + on, off);
+  assert(
+    ids(stillOff).includes('rls_turned_off_notes') &&
+      stillOff.find((f) => f.id === 'rls_turned_off_notes')?.source ===
+        'supabase/migrations/002.sql:1',
+    'switched off in the last word about it: reported where it was switched off',
+  );
+  assert(
+    !ids(stillOff).includes('rls_disabled_notes'),
+    'and not also as a table created without RLS',
+  );
+
+  const open = 'CREATE POLICY "all notes" ON notes FOR ALL TO authenticated USING (true);';
+  const drop = 'DROP POLICY IF EXISTS "all notes" ON notes;';
+  const own =
+    'CREATE POLICY "own notes" ON notes FOR ALL TO authenticated USING (auth.uid() = owner);';
+  assert(
+    !ids(run(table + on + open, drop + own)).includes('permissive_policy'),
+    'an open policy a later migration dropped is not reported',
+  );
+  const reopened = run(table + on + open, drop + open);
+  assert(
+    reopened.filter((f) => f.id === 'permissive_policy').length === 1 &&
+      reopened.find((f) => f.id === 'permissive_policy')?.source ===
+        'supabase/migrations/002.sql:1',
+    'dropped and created again: reported once, at the version that is live',
+  );
+  assert(
+    !ids(run(table + on + own, drop + own)).some((id) => id.startsWith('policy_dropped')),
+    'a policy dropped and created again is not a dropped policy',
+  );
+  assert(
+    ids(run(table + on + own, 'DROP POLICY "own notes" ON notes;')).includes(
+      'policy_dropped_notes',
+    ),
+    'a table left with no policy at all is',
+  );
+  assert(
+    ids(analyzeMigrations([{ path: 'x.sql', content: 'DROP POLICY "p" ON notes;' }])).includes(
+      'policy_dropped_notes',
+    ),
+    'and the guard, reading one new migration, still sees a drop nothing replaces',
+  );
+
+  const fn = (mode: string) =>
+    `CREATE OR REPLACE FUNCTION is_admin() RETURNS boolean LANGUAGE plpgsql ${mode} AS $$ begin return true; end $$;`;
+  assert(
+    run(fn('SECURITY DEFINER'), fn('SECURITY DEFINER'), fn('SECURITY DEFINER')).filter(
+      (f) => f.id === 'security_definer',
+    ).length === 1,
+    'a function redefined three times is one function',
+  );
+  assert(
+    !ids(run(fn('SECURITY DEFINER'), fn('SECURITY INVOKER'))).includes('security_definer'),
+    'redefined as SECURITY INVOKER: no longer runs as its owner',
+  );
+  assert(
+    !ids(run(fn('SECURITY DEFINER'), 'DROP FUNCTION IF EXISTS is_admin();')).includes(
+      'security_definer',
+    ),
+    'dropped: gone',
+  );
+
+  const loop = `CREATE TABLE a (id int); CREATE TABLE b (id int);
+DO $$ DECLARE t text; BEGIN
+  FOREACH t IN ARRAY ARRAY['a','b'] LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+  END LOOP;
+END $$;`;
+  assert(
+    !ids(run(loop)).some((id) => id.startsWith('rls_disabled_')),
+    'RLS enabled in a loop over the table names counts',
+  );
+  const everyTable = `CREATE TABLE a (id int); CREATE TABLE b (id int);
+DO $$ DECLARE r record; BEGIN
+  FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', r.tablename);
+  END LOOP;
+END $$;`;
+  assert(
+    !ids(run(everyTable)).some((id) => id.startsWith('rls_disabled_')),
+    'and so does a loop over every table in public',
+  );
+  assert(
+    !ids(
+      run(
+        'CREATE SCHEMA core; CREATE TABLE core.users (id int);',
+        'CREATE POLICY p ON x USING (auth.uid() = id);',
+      ),
+    ).some((id) => id.startsWith('rls_disabled_')),
+    'a table in another schema is not read as a table called core, and is not served by the API',
+  );
+  assert(
+    ids(run('CREATE POLICY "public files" ON storage.objects FOR DELETE USING (true);')).includes(
+      'permissive_policy',
+    ),
+    'an open policy on storage.objects is still reported',
+  );
+  assert(
+    !ids(
+      run(table + on + 'GRANT INSERT ON notes TO anon;', 'REVOKE INSERT ON notes FROM anon;'),
+    ).some((id) => id.startsWith('grant_anon_')),
+    'a grant to anon revoked later is not reported',
+  );
+
+  const unsafe = `CREATE OR REPLACE FUNCTION find(q text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN EXECUTE 'select * from notes where body = ''' || q || ''''; END $$;`;
+  const safe = `CREATE OR REPLACE FUNCTION find(q text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN EXECUTE 'select * from notes where body = $1' USING q; END $$;`;
+  assert(
+    ids(run(unsafe)).some((id) => id.startsWith('dynamic_sql_')) &&
+      !ids(run(unsafe, safe)).some((id) => id.startsWith('dynamic_sql_')),
+    'SQL built from the caller is reported until a later version passes it with USING',
   );
 }
 
