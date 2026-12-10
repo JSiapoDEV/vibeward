@@ -3,7 +3,7 @@ name: vibeward
 description: Scan a deployed URL or a code folder for exposed secrets, open Supabase Row-Level Security, Firebase exposure and insecure backends — plus SEO, metadata and AI visibility on a live site. Deterministic, with no LLM call anywhere. Use when the user asks to audit, scan, check or review an app, a website or a repo for security problems, when they mention a leaked key, service_role or RLS, or right after a deploy. Detects and reports only; it never fixes what it finds.
 ---
 
-<!-- vibeward v0.8.4 — regenerate with `npx vibeward@latest init` -->
+<!-- vibeward v0.8.5 — regenerate with `npx vibeward@latest init` -->
 
 # vibeward — audit a deployed site and report what it finds
 
@@ -103,6 +103,8 @@ them through your own judgement:
 - **Never restate a severity in your own words.** If vibeward says critical, it is
   critical — you do not get to call it "worth looking at eventually".
 - **List the affected pages** from `meta.pages` instead of saying "several pages".
+- **List every place of a grouped finding.** One with `instances` fired in `meta.count`
+  places; name each one from that list, not just the first.
 - **Report what was silenced.** Anything in `suppressed` was hidden by a config file, with
   a `reason`. A user reading a clean report deserves to know what is not in it.
 - **Report what was never checked.** `coverage.notEvaluated` is the list of things this run
@@ -114,7 +116,7 @@ The payload:
 
 ```json
 {
-  "schemaVersion": 4,
+  "schemaVersion": 6,
   "verdict": "...",
   "counts":    { "critical": 0, "high": 1, "medium": 2, "low": 3 },
   "webCounts": { "critical": 0, "high": 2, "medium": 6, "low": 2 },
@@ -132,8 +134,10 @@ The payload:
 
 Every finding carries `id`, `label`, `severity`, `evidence` (the real numbers), `impact`
 (what it costs the business) and `why` (what it is and what a correct one looks like).
-`meta.pages` lists the URLs affected. There is no `fix` and no `autofix` — see the top of
-this file.
+`meta.pages` lists the URLs affected. A rule that fired in many places is one finding:
+`meta.count` says how many, and `instances` gives each place its own `id`, `label`, `source`
+and `evidence`; the finding's own `source` and `evidence` are the first place's.
+There is no `fix` and no `autofix` — see the top of this file.
 
 ## 4. An empty findings list is not a clean bill of health
 
