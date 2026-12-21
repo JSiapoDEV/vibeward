@@ -682,26 +682,36 @@ npm run lint && npm run format:check        # ESLint + Prettier
 
 ```
 src/
-  cli.ts             entry point — arg parsing & command dispatch
-  core/              types, version, terminal helpers, arg parsing, prompts, vibeward.json
-  http/              fetch client, script/bundle discovery, same-host site crawl
-  checks/            detection logic, one file per domain:
+  cli.ts             entry point — reads the command and hands it to one of the three below
+  scanners/          the scans: url (black-box), folder (white-box), history (deleted keys in git)
+  guard/             the editor hook: verdicts, each host's payloads, the moments, what each can enforce
+  init/              the `init` command: targets, templates, hook files, merging into existing files
+  reporters/         markdown report, JSON payload, SARIF, CI summary, where report files go
+  checks/            detection logic, one file per family:
     secrets.ts         secret patterns (URL + source)
-    supabase.ts        table enumeration, RLS/write probe, GraphQL, audit export
+    env-file.ts        .env files, judged by what they hold rather than their name
+    supabase.ts        table enumeration, RLS/write probe, GraphQL, sign-up settings, audit export
     firebase.ts        RTDB + Storage exposure
-    migrations.ts      SQL migration analysis
+    migrations.ts      SQL migrations, replayed into the database they leave behind
+    sql-text.ts        small readers for SQL text: statements, comments, function bodies
     backend.ts         Next.js/Prisma: headers, unguarded mutations, export injection
+    uploads.ts         upload handlers that trust what the sender says about the file
     headers.ts         security headers
+    transport.ts       whether the site answers on plain http://
+    browser.ts         session cookies and mixed content
     sourcemaps.ts      exposed source maps
-    web.ts             SEO, AI visibility, quality, vibe-coded fingerprint
+    trust.ts           Lovable's Trust center, set beside the scan
+    page.ts            what a page says about itself, and the vibe-coded fingerprint
+    robots.ts          robots.txt, read the way a crawler reads it
+    web.ts             website quality and AI visibility, one function per check
     console.ts         browser console errors (optional Playwright)
     intent.ts          guardrail intent rules (declared as verb + target, compiled per language)
+    injection.ts       prompt injection in content the agent reads
     lexicon.ts         verb tables and shared targets — add a language here, nowhere else
-  scanners/          orchestrators: url (black-box), folder (white-box), guard (hook)
-  init/              the `init` command: targets, templates, installer
-  reporters/         markdown report, SARIF output, output/finish
-test/self-test.ts    synthetic tests (touch nothing external)
-test/prompt-test.ts  interactive selectors, driven through a fake TTY
+  http/              fetch client, script/bundle discovery, same-host site crawl
+  core/              types, config, the web-check catalogue, i18n, coverage, terminal, prompts
+test/                one suite per area (*-test.ts), run in turn by test/run.ts;
+                     architecture-test.ts fails on an import that points back up these folders
 action.yml           GitHub Action (composite)
 ```
 

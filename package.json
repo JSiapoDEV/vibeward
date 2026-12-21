@@ -12,7 +12,7 @@
     "build": "rm -rf dist && tsc",
     "build:plugin": "npm run build && node scripts/build-plugin.mjs",
     "dev": "tsx src/cli.ts",
-    "test": "tsx test/architecture-test.ts && tsx test/self-test.ts && tsx test/prompt-test.ts && tsx test/intent-test.ts && tsx test/injection-test.ts && tsx test/hosts-test.ts && tsx test/contract-test.ts",
+    "test": "tsx test/run.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

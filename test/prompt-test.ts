@@ -3,23 +3,7 @@
 // checked afterwards — leaving a user's shell in raw mode with a hidden cursor is the
 // worst thing this module could do.
 import { PassThrough } from 'node:stream';
-
-let pass = 0;
-let fail = 0;
-
-// Writes through the captured stdout: while a fake TTY is installed, console.log is
-// redirected into the paint buffer and results would vanish.
-const out = process.stdout.write.bind(process.stdout);
-
-function assert(cond: boolean, name: string): void {
-  if (cond) {
-    pass++;
-    out(`  ✓ ${name}\n`);
-  } else {
-    fail++;
-    out(`  ✗ ${name}\n`);
-  }
-}
+import { assert, done } from './harness.js';
 
 interface FakeStdin extends PassThrough {
   isTTY?: boolean;
@@ -151,5 +135,4 @@ console.log('\nInteractive prompt (fake TTY)');
   assert(picked === 'last', 'select: up from the first row wraps around to the last');
 }
 
-out(`\n${fail === 0 ? '✅' : '❌'}  ${pass} passed, ${fail} failed\n\n`);
-process.exit(fail === 0 ? 0 : 1);
+done();

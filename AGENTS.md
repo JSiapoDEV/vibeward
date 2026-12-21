@@ -81,7 +81,7 @@ owns or is authorized to audit.**
 ```bash
 npm install
 npm run dev -- <url>     # run from source via tsx
-npm test                 # every suite, in order; each prints its own total
+npm test                 # every *-test.ts, one process each; each prints its own total
 npm run lint             # eslint
 npm run typecheck        # tsc --noEmit, source and tests
 npm run format:check     # prettier
@@ -94,17 +94,17 @@ checks that `npm run build:plugin` still produces what the hooks expect to run.
 
 ### Layout
 
-| Path             | What lives there                                                                       |
-| ---------------- | -------------------------------------------------------------------------------------- |
-| `src/cli.ts`     | Reads the command and hands it to one of the three below                               |
-| `src/scanners/`  | The two scans: `url.ts` (black-box) and `folder.ts` (white-box), plus git history       |
-| `src/guard/`     | The editor hook: what each host can enforce, its payloads, the moments, the verdict    |
-| `src/init/`      | The installer: targets, templates, hook files and the pinned binary it writes          |
-| `src/reporters/` | Markdown, the JSON payload, SARIF, the CI summary, and where report files go           |
-| `src/checks/`    | Every rule, one file per family. Most are pure: text, HTML or SQL in, findings out    |
-| `src/http/`      | Fetch, crawl, bundle discovery                                                         |
-| `src/core/`      | What every layer shares: types, the web-check catalogue, args, config, i18n, coverage  |
-| `test/`          | The suites. `contract-test.ts` asserts the promises the README makes                   |
+| Path             | What lives there                                                                               |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `src/cli.ts`     | Reads the command and hands it to one of the three below                                       |
+| `src/scanners/`  | The two scans: `url.ts` (black-box) and `folder.ts` (white-box), plus git history              |
+| `src/guard/`     | The editor hook: what each host can enforce, its payloads, the moments, the verdict            |
+| `src/init/`      | The installer: targets, templates, hook files and the pinned binary it writes                  |
+| `src/reporters/` | Markdown, the JSON payload, SARIF, the CI summary, and where report files go                   |
+| `src/checks/`    | Every rule, one file per family. Most are pure: text, HTML or SQL in, findings out             |
+| `src/http/`      | Fetch, crawl, bundle discovery                                                                 |
+| `src/core/`      | What every layer shares: types, the web-check catalogue, args, config, i18n, coverage          |
+| `test/`          | One suite per area, plus `harness.ts` and `fixtures.ts`. `contract-test.ts` asserts the README |
 
 Dependencies point one way, and `test/architecture-test.ts` fails on any import that points
 back up or closes a cycle:

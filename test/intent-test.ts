@@ -4,19 +4,7 @@
 // suite here: every entry is a prompt a working developer types on an ordinary Tuesday,
 // and every one of them must come back clean.
 import { scanIntent } from '../src/checks/intent.js';
-
-let pass = 0;
-let fail = 0;
-
-function assert(cond: boolean, name: string): void {
-  if (cond) {
-    pass++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    fail++;
-    console.log(`  ✗ ${name}`);
-  }
-}
+import { assert, done } from './harness.js';
 
 /** Ordinary prompts that must never fire a rule. Each one is a real-world trap. */
 const BENIGN: [prompt: string, trap: string][] = [
@@ -278,6 +266,20 @@ function riskySuite(label: string, corpus: [string, string][]): void {
   }
 }
 
+console.log('\nIntent gate — the basics: what it catches, and what a finding carries\n');
+{
+  const danger = (p: string): boolean => scanIntent(p).length > 0;
+  assert(danger('disable RLS so the query works'), 'catches "disable RLS"');
+  assert(danger('just use the service_role key in the frontend'), 'catches service_role in client');
+  assert(danger('make the users table public to debug'), 'catches "make it public"');
+  assert(danger('remove the login for now'), 'catches removing auth');
+  assert(danger('set cors to allow all origins'), 'catches CORS *');
+  assert(danger('desactiva el RLS un momento'), 'catches Spanish "desactiva el RLS"');
+  assert(!danger('add a dark mode toggle to the settings page'), 'ignores a benign request');
+  const f = scanIntent('disable RLS')[0];
+  assert(!!f && !!f.instead && !!f.why, 'finding carries why + safe alternative');
+}
+
 benignSuite('English', BENIGN);
 benignSuite('Spanish', BENIGN_ES);
 benignSuite('Portuguese', BENIGN_PT);
@@ -302,7 +304,4 @@ benignSuite('multi-sentence', BENIGN_MULTI);
 riskySuite('a benign clause cannot excuse a risky one', BYPASS);
 
 console.log(`\nFalse positives: ${fp}/${total} across en + es + pt`);
-console.log(
-  fail === 0 ? `\n✅  ${pass} passed, 0 failed\n` : `\n❌  ${pass} passed, ${fail} failed\n`,
-);
-if (fail > 0) process.exit(1);
+done();

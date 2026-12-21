@@ -20,19 +20,7 @@ import { detectHost } from '../src/guard/hosts.js';
 import { HOSTS, findHost } from '../src/guard/capabilities.js';
 import { hookFile, isSharedSettings } from '../src/init/hooks.js';
 import type { GuardLevel, Moment } from '../src/guard/verdict.js';
-
-let pass = 0;
-let fail = 0;
-
-function assert(cond: boolean, name: string): void {
-  if (cond) {
-    pass++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    fail++;
-    console.log(`  ✗ ${name}`);
-  }
-}
+import { assert, done } from './harness.js';
 
 const ALL: Moment[] = ['prompt', 'action', 'content'];
 const CTX = { guardCommand: 'vibeward guard', guardTimeout: 10, moments: ALL };
@@ -667,7 +655,4 @@ for (const host of HOSTS) {
   );
 }
 
-console.log(
-  fail === 0 ? `\n✅  ${pass} passed, 0 failed\n` : `\n❌  ${pass} passed, ${fail} failed\n`,
-);
-if (fail > 0) process.exit(1);
+done();

@@ -11,19 +11,7 @@
 // several of them were found by writing the rules first and discovering they fired.
 import { scanInjection } from '../src/checks/injection.js';
 import { modelNote } from '../src/guard/verdict.js';
-
-let pass = 0;
-let fail = 0;
-
-function assert(cond: boolean, name: string): void {
-  if (cond) {
-    pass++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    fail++;
-    console.log(`  ✗ ${name}`);
-  }
-}
+import { assert, done } from './harness.js';
 
 /** Content an agent legitimately reads. Every one must come back clean. */
 const BENIGN: [content: string, trap: string][] = [
@@ -338,7 +326,4 @@ console.log('\nContent gate — the tag is not a kill switch\n');
 }
 
 console.log(`\nFalse positives: ${fp}/${total}`);
-console.log(
-  fail === 0 ? `\n✅  ${pass} passed, 0 failed\n` : `\n❌  ${pass} passed, ${fail} failed\n`,
-);
-if (fail > 0) process.exit(1);
+done();

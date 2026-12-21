@@ -7,19 +7,7 @@
 // every import in src/ and fails on any arrow that points the other way, and on any cycle.
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, normalize, relative } from 'node:path';
-
-let pass = 0;
-let fail = 0;
-
-function assert(cond: boolean, name: string): void {
-  if (cond) {
-    pass++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    fail++;
-    console.log(`  ✗ ${name}`);
-  }
-}
+import { assert, done } from './harness.js';
 
 type Layer = 'cli' | 'scanners' | 'guard' | 'init' | 'reporters' | 'checks' | 'http' | 'core';
 
@@ -129,5 +117,4 @@ console.log('\n4. No file depends on itself through others');
   );
 }
 
-console.log(`\n${fail === 0 ? '✅' : '❌'}  ${pass} passed, ${fail} failed\n`);
-if (fail > 0) process.exit(1);
+done();
