@@ -16,6 +16,7 @@ import { finish } from '../reporters/output.js';
 import { loadSupabaseExport } from './supabase-export.js';
 import { C, log } from '../core/terminal.js';
 import { AREA, ledger } from '../core/coverage.js';
+import type { CoverageLedger } from '../core/coverage.js';
 import { coverage } from '../core/i18n.js';
 import { VERSION, isOlder } from '../core/version.js';
 import { HISTORY_MAX_COMMITS, onlyDeleted, scanHistory } from './history.js';
@@ -262,147 +263,192 @@ function read(file: string): string | null {
   }
 }
 
+/** `rel` with `/` separators, whatever the platform: how git and the hook patterns spell it. */
+function posix(rel: string): string {
+  return rel.split(sep).join('/');
+}
+
+/** What the walk gathers while it reads the tree, file by file. */
+type FolderState = FolderScan & {
+  /** A proxy or host config sets security headers, so next.config need not. */
+  headersElsewhere: boolean;
+  /** Hook files whose pinned guard is older than this version. */
+  outdated: { rel: string; version: string }[];
+};
+
 export function scanFolder(root: string, view: GitView | null = gitView(root)): FolderScan {
-  const findings: Finding[] = [];
-  const migrations: { path: string; content: string }[] = [];
-  let filesScanned = 0;
-  let supabaseContext = false;
-  let headersElsewhere = false;
-  const outdated: { rel: string; version: string }[] = [];
-  const signals = emptySignals();
-
-  for (const { full: file, ignored } of collectFiles(root, root, view)) {
-    const rel = relative(root, file);
-    const base = basename(file);
-    const ext = extname(file);
-
-    if (rel.includes(`supabase${sep}`)) supabaseContext = true;
-    // Before the extension filter: `.replit` and `.bolt/` hold files no scanner reads.
-    signals.builder ??= builderFromFile(rel, base === 'package.json' ? read(file) : null);
-
-    if (ext === '.sql') {
-      const content = read(file);
-      // Bolt moves a migration the user rejected to `.bolt/supabase_discarded_migrations/`. It
-      // never runs against the database, so what it would have done is not what the database is.
-      if (content && !DISCARDED_MIGRATION.test(rel)) migrations.push({ path: rel, content });
-      continue;
-    }
-
-    const isEnv = isEnvName(base);
-    // A sample is read like any other file: a real key in `.env.example` is still a real key.
-    const isEnvSample = isEnvFile(base) && ENV_TEMPLATE.test(base);
-    if (OLD_REPORT_NAME.test(base) && !ignored) {
-      const content = read(file);
-      if (content && REPORT_FOOTER.test(content)) findings.push(leftoverReport(rel));
-    }
-    if (HEADER_CONFIG.test(base)) {
-      const content = read(file);
-      if (content && SECURITY_HEADER.test(content)) headersElsewhere = true;
-    }
-    if (!SCAN_EXT.has(ext) && !SCAN_FILE.has(base) && !isEnv && !isEnvSample) continue;
-
-    const content = read(file);
-    if (content === null) continue;
-    filesScanned++;
-
-    if (
-      (base === 'package.json' && content.includes('@supabase')) ||
-      content.includes('.supabase.co')
-    ) {
-      supabaseContext = true;
-    }
-
-    // An ignored `.env` that no commit ever touched is on this machine, not in the repo.
-    const localOnly = ignored && isEnv && !view?.everCommitted(rel.split(sep).join('/'));
-    // In a test, `token = "…"` is a fixture: the generic rule is noise there. A vendor key in a
-    // test is still a real key that leaked, so every other rule keeps reading test files.
-    const secrets = scanSource(content, rel).filter(
-      (f) => f.id !== 'generic_secret_assign' || !TEST_PATH.test(rel.split(sep).join('/')),
-    );
-    findings.push(
-      ...(localOnly
-        ? secrets.map((f) =>
-            // Judged by the line it sits on: a `VITE_` key is not local, it ships.
-            BROWSER_ENV_PREFIX.test(
-              content.split('\n')[Number(f.source?.split(':').pop()) - 1] ?? '',
-            )
-              ? asBrowserBound(f)
-              : asLocalOnly(f),
-          )
-        : secrets),
-    );
-    findings.push(...scanBackendFile(rel, content));
-    for (const m of HOOK_FILE.test(rel.split(sep).join('/'))
-      ? content.matchAll(PINNED_GUARD)
-      : []) {
-      const pinned = m[1] ?? m[2] ?? '';
-      if (pinned && isOlder(pinned, VERSION)) {
-        outdated.push({ rel: rel.split(sep).join('/'), version: pinned });
-        break;
-      }
-    }
-    collectSignals(signals, rel, content);
-    const upload = checkUploadValidation(rel, content);
-    if (upload) findings.push(upload);
-
-    // An ignored file is not "in the codebase" — that is what ignoring it means. What is in a
-    // committed one decides how bad that is, not what it is called: people name these files
-    // however they like, and the values are the part that leaks.
-    if ((isEnv || isEnvSample) && !ignored) {
-      const real = realEnvValues(content, { sample: isEnvSample });
-      if (real.length > 0) {
-        findings.push({
-          id: 'committed_env_file',
-          label: view
-            ? `Environment file '${rel}' is not ignored by git, and has values that look real`
-            : `Environment file '${rel}' is in the codebase, and has values that look real`,
-          severity: 'high',
-          check: 3,
-          cwe: 'CWE-540',
-          source: rel,
-          // The names, never the values: a report is not where a secret should be copied to.
-          evidence: `Values that look real: ${real.join(', ')}`,
-          exploit:
-            'Anyone with access to the repository, or to a build that ships this file, reads every value in it.',
-          why: 'Rotate those values, move them to the host environment, and git-ignore the file. A sample should hold placeholders only (replace-me, your-key-here).',
-          references: ['https://cwe.mitre.org/data/definitions/540.html'],
-        });
-      } else if (isEnv) {
-        // Placeholders today. But a file called `.env` in git is where the next real value
-        // gets typed and committed — so it is said, at the lowest level.
-        findings.push({
-          id: 'committed_env_file',
-          label: view
-            ? `Environment file '${rel}' is not ignored by git (no real values in it yet)`
-            : `Environment file '${rel}' is in the codebase (no real values in it yet)`,
-          severity: 'low',
-          check: 3,
-          cwe: 'CWE-540',
-          source: rel,
-          evidence: 'Every secret-named variable is empty or a placeholder',
-          exploit:
-            'Nothing is exposed now. The next real value written into this file will be committed with it.',
-          why: 'Git-ignore it, or rename it as a sample (.env.example) so nobody fills it in place.',
-          references: ['https://cwe.mitre.org/data/definitions/540.html'],
-        });
-      }
-      // A sample with only placeholders is what a sample is for: nothing to report.
-    }
+  const state: FolderState = {
+    findings: [],
+    filesScanned: 0,
+    migrations: [],
+    supabaseContext: false,
+    signals: emptySignals(),
+    headersElsewhere: false,
+    outdated: [],
+  };
+  for (const { full, ignored } of collectFiles(root, root, view)) {
+    scanFile(state, relative(root, full), full, ignored, view);
   }
 
   // Headers set by nginx, a host or a proxy are headers the app has; asking for them again in
   // next.config would send someone to fix what is already fixed.
+  const { findings, outdated, headersElsewhere } = state;
   if (outdated.length > 0) findings.push(outdatedGuard(outdated));
   const kept = headersElsewhere
     ? findings.filter((f) => f.id !== 'nextjs_no_security_headers')
     : findings;
   return {
     findings: mergeRepeatedSecrets(kept),
-    filesScanned,
-    migrations,
-    supabaseContext,
-    signals,
+    filesScanned: state.filesScanned,
+    migrations: state.migrations,
+    supabaseContext: state.supabaseContext,
+    signals: state.signals,
   };
+}
+
+/** Everything the folder scan reads in one file, added to `state`. */
+function scanFile(
+  state: FolderState,
+  rel: string,
+  file: string,
+  ignored: boolean,
+  view: GitView | null,
+): void {
+  const base = basename(file);
+  const ext = extname(file);
+
+  if (rel.includes(`supabase${sep}`)) state.supabaseContext = true;
+  // Before the extension filter: `.replit` and `.bolt/` hold files no scanner reads.
+  state.signals.builder ??= builderFromFile(rel, base === 'package.json' ? read(file) : null);
+
+  if (ext === '.sql') {
+    const content = read(file);
+    // Bolt moves a migration the user rejected to `.bolt/supabase_discarded_migrations/`. It
+    // never runs against the database, so what it would have done is not what the database is.
+    if (content && !DISCARDED_MIGRATION.test(rel)) state.migrations.push({ path: rel, content });
+    return;
+  }
+
+  const isEnv = isEnvName(base);
+  // A sample is read like any other file: a real key in `.env.example` is still a real key.
+  const isEnvSample = isEnvFile(base) && ENV_TEMPLATE.test(base);
+  if (OLD_REPORT_NAME.test(base) && !ignored) {
+    const content = read(file);
+    if (content && REPORT_FOOTER.test(content)) state.findings.push(leftoverReport(rel));
+  }
+  if (HEADER_CONFIG.test(base)) {
+    const content = read(file);
+    if (content && SECURITY_HEADER.test(content)) state.headersElsewhere = true;
+  }
+  if (!SCAN_EXT.has(ext) && !SCAN_FILE.has(base) && !isEnv && !isEnvSample) return;
+
+  const content = read(file);
+  if (content === null) return;
+  state.filesScanned++;
+
+  if (
+    (base === 'package.json' && content.includes('@supabase')) ||
+    content.includes('.supabase.co')
+  ) {
+    state.supabaseContext = true;
+  }
+
+  // An ignored `.env` that no commit ever touched is on this machine, not in the repo.
+  const localOnly = ignored && isEnv && !view?.everCommitted(posix(rel));
+  state.findings.push(...secretsIn(content, rel, localOnly));
+  state.findings.push(...scanBackendFile(rel, content));
+  const pinned = olderPinnedGuard(rel, content);
+  if (pinned) state.outdated.push({ rel: posix(rel), version: pinned });
+  collectSignals(state.signals, rel, content);
+  const upload = checkUploadValidation(rel, content);
+  if (upload) state.findings.push(upload);
+
+  // An ignored file is not "in the codebase" — that is what ignoring it means. What is in a
+  // committed one decides how bad that is, not what it is called: people name these files
+  // however they like, and the values are the part that leaks.
+  if ((isEnv || isEnvSample) && !ignored) {
+    const committed = committedEnvFile(rel, content, isEnv, isEnvSample, view !== null);
+    if (committed) state.findings.push(committed);
+  }
+}
+
+/** The secrets in one file, judged by where the file lives. */
+function secretsIn(content: string, rel: string, localOnly: boolean): Finding[] {
+  // In a test, `token = "…"` is a fixture: the generic rule is noise there. A vendor key in a
+  // test is still a real key that leaked, so every other rule keeps reading test files.
+  const secrets = scanSource(content, rel).filter(
+    (f) => f.id !== 'generic_secret_assign' || !TEST_PATH.test(posix(rel)),
+  );
+  if (!localOnly) return secrets;
+  return secrets.map((f) =>
+    // Judged by the line it sits on: a `VITE_` key is not local, it ships.
+    BROWSER_ENV_PREFIX.test(content.split('\n')[Number(f.source?.split(':').pop()) - 1] ?? '')
+      ? asBrowserBound(f)
+      : asLocalOnly(f),
+  );
+}
+
+/** The guard version a hook file pins, when it is older than this one; otherwise null. */
+function olderPinnedGuard(rel: string, content: string): string | null {
+  if (!HOOK_FILE.test(posix(rel))) return null;
+  for (const m of content.matchAll(PINNED_GUARD)) {
+    const pinned = m[1] ?? m[2] ?? '';
+    if (pinned && isOlder(pinned, VERSION)) return pinned;
+  }
+  return null;
+}
+
+/**
+ * An environment file git would commit: high when its values look real, low when they are
+ * placeholders in a file called `.env`, nothing for a sample that only holds placeholders.
+ */
+function committedEnvFile(
+  rel: string,
+  content: string,
+  isEnv: boolean,
+  isEnvSample: boolean,
+  inGit: boolean,
+): Finding | null {
+  const real = realEnvValues(content, { sample: isEnvSample });
+  if (real.length > 0) {
+    return {
+      id: 'committed_env_file',
+      label: inGit
+        ? `Environment file '${rel}' is not ignored by git, and has values that look real`
+        : `Environment file '${rel}' is in the codebase, and has values that look real`,
+      severity: 'high',
+      check: 3,
+      cwe: 'CWE-540',
+      source: rel,
+      // The names, never the values: a report is not where a secret should be copied to.
+      evidence: `Values that look real: ${real.join(', ')}`,
+      exploit:
+        'Anyone with access to the repository, or to a build that ships this file, reads every value in it.',
+      why: 'Rotate those values, move them to the host environment, and git-ignore the file. A sample should hold placeholders only (replace-me, your-key-here).',
+      references: ['https://cwe.mitre.org/data/definitions/540.html'],
+    };
+  }
+  if (isEnv) {
+    // Placeholders today. But a file called `.env` in git is where the next real value
+    // gets typed and committed — so it is said, at the lowest level.
+    return {
+      id: 'committed_env_file',
+      label: inGit
+        ? `Environment file '${rel}' is not ignored by git (no real values in it yet)`
+        : `Environment file '${rel}' is in the codebase (no real values in it yet)`,
+      severity: 'low',
+      check: 3,
+      cwe: 'CWE-540',
+      source: rel,
+      evidence: 'Every secret-named variable is empty or a placeholder',
+      exploit:
+        'Nothing is exposed now. The next real value written into this file will be committed with it.',
+      why: 'Git-ignore it, or rename it as a sample (.env.example) so nobody fills it in place.',
+      references: ['https://cwe.mitre.org/data/definitions/540.html'],
+    };
+  }
+  // A sample with only placeholders is what a sample is for: nothing to report.
+  return null;
 }
 
 /**
@@ -437,6 +483,30 @@ export function folderCoverage(input: {
     'Manejadores de subida de archivos cuya comprobación de tipo solo lee la extensión, el atributo `accept` o el tipo MIME declarado, nunca el contenido',
   );
 
+  sqlCoverage(cov, migrations, supabaseContext);
+
+  if (supabaseExport) {
+    cov.checked(
+      AREA.supabaseExport,
+      'Live Supabase audit export (--supabase)',
+      'Export de auditoría de Supabase (--supabase)',
+    );
+  }
+
+  // A folder scan touches no network and no live data at all, whatever flags were passed. The
+  // deployed app is therefore entirely outside what this run can speak to — said here rather
+  // than left for the reader to infer from the absence of a database section.
+  cov.notEvaluated(
+    AREA.supabaseRls,
+    'The live database was not checked: a folder scan only reads files. Scan the URL to cover it',
+    'No se revisó la base de datos en producción: un escaneo de carpeta solo lee archivos. Escanea la URL para cubrirlo',
+  );
+
+  return cov.entries();
+}
+
+/** What was said about the SQL: the RLS rules apply only where there is Supabase to apply to. */
+function sqlCoverage(cov: CoverageLedger, migrations: number, supabaseContext: boolean): void {
   if (migrations > 0 && supabaseContext) {
     cov.checked(
       AREA.sqlMigrations,
@@ -468,29 +538,71 @@ export function folderCoverage(input: {
       'no hay archivos .sql en el árbol ni nada que identifique esto como un proyecto de Supabase',
     );
   }
-
-  if (supabaseExport) {
-    cov.checked(
-      AREA.supabaseExport,
-      'Live Supabase audit export (--supabase)',
-      'Export de auditoría de Supabase (--supabase)',
-    );
-  }
-
-  // A folder scan touches no network and no live data at all, whatever flags were passed. The
-  // deployed app is therefore entirely outside what this run can speak to — said here rather
-  // than left for the reader to infer from the absence of a database section.
-  cov.notEvaluated(
-    AREA.supabaseRls,
-    'The live database was not checked: a folder scan only reads files. Scan the URL to cover it',
-    'No se revisó la base de datos en producción: un escaneo de carpeta solo lee archivos. Escanea la URL para cubrirlo',
-  );
-
-  return cov.entries();
 }
 
 function entry(id: string, status: CoverageEntry['status'], en: string, es: string): CoverageEntry {
   return { id, status, detail: coverage(en, es) };
+}
+
+/**
+ * Keys that were added and later deleted, across every branch and tag, and how far back the
+ * read went. `findings` are what the tree already reported, so a key still in the code is not
+ * reported twice.
+ */
+function readHistory(
+  dir: string,
+  findings: Finding[],
+): { deleted: Finding[]; coverage: CoverageEntry[] } {
+  const deleted: Finding[] = [];
+  const rows: CoverageEntry[] = [];
+  log(`${C.gray}▸ Reading the git history…${C.reset}`);
+  const history = scanHistory(dir);
+  if (!history) {
+    rows.push(
+      entry(
+        AREA.gitHistory,
+        'not_applicable',
+        'not a git repository',
+        'no es un repositorio de git',
+      ),
+    );
+  } else {
+    deleted.push(...onlyDeleted(history.findings, findings));
+    log(`${C.gray}▸ ${history.commits} commit(s) read${C.reset}`);
+    if (history.shallow) {
+      rows.push(
+        entry(
+          AREA.gitHistory,
+          'not_evaluated',
+          `a shallow clone: only ${history.commits} commit(s) are on this machine. In GitHub Actions, check out with fetch-depth: 0`,
+          `un clon superficial: en esta máquina solo hay ${history.commits} commit(s). En GitHub Actions, haz el checkout con fetch-depth: 0`,
+        ),
+      );
+    } else {
+      rows.push(
+        entry(
+          AREA.gitHistory,
+          'checked',
+          // Said with its result, so "searched" cannot be read as "found". The count is of
+          // commits with changes of their own — a merge adds none — so it can sit below
+          // `git rev-list --all --count`.
+          `Keys that were added and later deleted, searched in ${history.commits} commit(s) with changes across every branch and tag (merges add none of their own): ${deleted.length === 0 ? 'none' : `${deleted.length} found`}`,
+          `Claves que se agregaron y luego se borraron, buscadas en ${history.commits} commit(s) con cambios de todas las ramas y tags (los merges no agregan nada propio): ${deleted.length === 0 ? 'ninguna' : `${deleted.length} encontrada(s)`}`,
+        ),
+      );
+      if (history.capped) {
+        rows.push(
+          entry(
+            AREA.gitHistory,
+            'not_evaluated',
+            `commits older than the newest ${HISTORY_MAX_COMMITS} were not read`,
+            `no se leyeron los commits anteriores a los ${HISTORY_MAX_COMMITS} más recientes`,
+          ),
+        );
+      }
+    }
+  }
+  return { deleted, coverage: rows };
 }
 
 /** White-box: scan a local folder (code + Supabase migrations) plus an optional export. */
@@ -515,54 +627,9 @@ export function runFolderScan(dir: string, args: Args): never {
   // The history is read only when asked: on a large repository it is the slow part, and it
   // reads every branch rather than the folder in front of the person.
   if (args.history) {
-    log(`${C.gray}▸ Reading the git history…${C.reset}`);
-    const history = scanHistory(dir);
-    if (!history) {
-      scanned.push(
-        entry(
-          AREA.gitHistory,
-          'not_applicable',
-          'not a git repository',
-          'no es un repositorio de git',
-        ),
-      );
-    } else {
-      const deleted = onlyDeleted(history.findings, findings);
-      findings.push(...deleted);
-      log(`${C.gray}▸ ${history.commits} commit(s) read${C.reset}`);
-      if (history.shallow) {
-        scanned.push(
-          entry(
-            AREA.gitHistory,
-            'not_evaluated',
-            `a shallow clone: only ${history.commits} commit(s) are on this machine. In GitHub Actions, check out with fetch-depth: 0`,
-            `un clon superficial: en esta máquina solo hay ${history.commits} commit(s). En GitHub Actions, haz el checkout con fetch-depth: 0`,
-          ),
-        );
-      } else {
-        scanned.push(
-          entry(
-            AREA.gitHistory,
-            'checked',
-            // Said with its result, so "searched" cannot be read as "found". The count is of
-            // commits with changes of their own — a merge adds none — so it can sit below
-            // `git rev-list --all --count`.
-            `Keys that were added and later deleted, searched in ${history.commits} commit(s) with changes across every branch and tag (merges add none of their own): ${deleted.length === 0 ? 'none' : `${deleted.length} found`}`,
-            `Claves que se agregaron y luego se borraron, buscadas en ${history.commits} commit(s) con cambios de todas las ramas y tags (los merges no agregan nada propio): ${deleted.length === 0 ? 'ninguna' : `${deleted.length} encontrada(s)`}`,
-          ),
-        );
-        if (history.capped) {
-          scanned.push(
-            entry(
-              AREA.gitHistory,
-              'not_evaluated',
-              `commits older than the newest ${HISTORY_MAX_COMMITS} were not read`,
-              `no se leyeron los commits anteriores a los ${HISTORY_MAX_COMMITS} más recientes`,
-            ),
-          );
-        }
-      }
-    }
+    const history = readHistory(dir, findings);
+    findings.push(...history.deleted);
+    scanned.push(...history.coverage);
   } else if (gitView(dir)) {
     scanned.push(
       entry(
