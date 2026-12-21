@@ -18,6 +18,7 @@
 import { coverage, type CoverageLine } from '../core/i18n.js';
 import type { Finding } from '../core/types.js';
 import type { RlsResult } from './supabase.js';
+import { asRecord } from '../core/json.js';
 
 export interface TrustCenter {
   /** The page for people, which is what an owner shares. */
@@ -27,12 +28,6 @@ export interface TrustCenter {
   checkedAt: string | null;
   expiresAt: string | null;
   expired: boolean;
-}
-
-function asRecord(v: unknown): Record<string, unknown> | null {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : null;
 }
 
 /** The document, or null when it is not one Lovable would serve. */

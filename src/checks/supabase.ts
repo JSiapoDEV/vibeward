@@ -134,7 +134,8 @@ const SENSITIVE_COLUMNS = [
 /** How many tables we are willing to probe in one run (enumeration can return many). */
 const MAX_TABLES = 80;
 
-function asRecord(v: unknown): Record<string, unknown> | null {
+/** Any object, arrays included: unlike `asRecord` in core/json.ts, an array is let through. */
+function asObject(v: unknown): Record<string, unknown> | null {
   return typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null;
 }
 
@@ -150,14 +151,14 @@ export function parseOpenApiTables(body: string): string[] {
   } catch {
     return [];
   }
-  const root = asRecord(doc);
+  const root = asObject(doc);
   if (!root) return [];
   const names = new Set<string>();
 
-  const defs = asRecord(root.definitions);
+  const defs = asObject(root.definitions);
   if (defs) for (const k of Object.keys(defs)) names.add(k);
 
-  const paths = asRecord(root.paths);
+  const paths = asObject(root.paths);
   if (paths) {
     for (const p of Object.keys(paths)) {
       const name = p.replace(/^\//, '');
@@ -179,7 +180,7 @@ export function parseOpenApiRpcs(body: string): string[] {
   } catch {
     return [];
   }
-  const paths = asRecord(asRecord(doc)?.paths);
+  const paths = asObject(asObject(doc)?.paths);
   if (!paths) return [];
   return Object.keys(paths)
     .map((p) => /^\/rpc\/([^/]+)$/.exec(p)?.[1])
@@ -415,8 +416,8 @@ export function parseAuthSettings(body: string): AuthSettings | null {
   } catch {
     return null;
   }
-  const root = asRecord(doc);
-  const external = asRecord(root?.external);
+  const root = asObject(doc);
+  const external = asObject(root?.external);
   if (!root || !external || typeof root.disable_signup !== 'boolean') return null;
   return {
     disableSignup: root.disable_signup,

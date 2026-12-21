@@ -32,6 +32,7 @@ import type { RenderContext } from './templates.js';
 import { MARK, MARKER_END, MARKER_START } from './templates.js';
 import type { Scope, Target, TargetFile } from './targets.js';
 import { TARGETS, findTarget, targetsFor } from './targets.js';
+import { asRecord } from '../core/json.js';
 
 export interface InitOptions {
   scope?: 'project' | 'user';
@@ -91,12 +92,6 @@ function safeRead(path: string): string | null {
   } catch {
     return null;
   }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function bail(lines: string[]): never {
@@ -159,6 +154,36 @@ function mergeMarkers(existing: string, block: string): string | null {
 }
 
 type MergeOutcome = 'added' | 'upgraded' | 'unchanged';
+
+/**
+ * A hook group without vibeward's handlers, or null when nothing else was in it.
+ *
+ * Drops OUR handlers out of the group, not the whole group. Several hosts let one matcher group
+ * hold a list of commands, so a user who put their own formatter beside our guard had it
+ * deleted by a filter that worked at group granularity. Only when nothing but ours was in there
+ * does the group itself go.
+ */
+function withoutOurHandlers(group: unknown): Record<string, unknown> | null {
+  const record = asRecord(group);
+  const handlers = record && Array.isArray(record.hooks) ? record.hooks : null;
+  if (!handlers) return null;
+  const foreign = handlers.filter((h) => guardHandlers({ hooks: [h] }).length === 0);
+  return foreign.length > 0 ? { ...record, hooks: foreign } : null;
+}
+
+/**
+ * Points every guard handler in `groups` at `command`. Assigned, never appended: `rendered` is
+ * reused across the files of a multi-target install, and `+=` would stack the same flags once
+ * per file.
+ */
+function setGuardCommand(groups: unknown[], command: string): void {
+  for (const group of groups) {
+    for (const handler of guardHandlers(group)) {
+      if (typeof handler.command === 'string') handler.command = command;
+      else if (typeof handler.bash === 'string') handler.bash = command;
+    }
+  }
+}
 
 /**
  * Adds our hooks to a settings file the user also owns, keeping every other setting exactly as
@@ -235,28 +260,12 @@ export function mergeHookSettings(
           }
         }
       }
-      // Drop OUR handlers out of the group, not the whole group. Several hosts let one matcher
-      // group hold a list of commands, so a user who put their own formatter beside our guard
-      // had it deleted by a filter that worked at group granularity. Only when nothing but
-      // ours was in there does the group itself go.
-      const record = asRecord(group);
-      const handlers = record && Array.isArray(record.hooks) ? record.hooks : null;
-      if (!handlers) continue;
-      const foreignHandlers = handlers.filter((h) => guardHandlers({ hooks: [h] }).length === 0);
-      if (foreignHandlers.length > 0) kept.push({ ...record, hooks: foreignHandlers });
+      const foreign = withoutOurHandlers(group);
+      if (foreign) kept.push(foreign);
     }
 
     const incoming = Array.isArray(groups) ? groups : [groups];
-    if (carriedFlags) {
-      // Assigned, never appended: `rendered` is reused across the files of a multi-target
-      // install, and `+=` would stack the same flags once per file.
-      for (const group of incoming) {
-        for (const handler of guardHandlers(group)) {
-          if (typeof handler.command === 'string') handler.command = guardCommand + carriedFlags;
-          else if (typeof handler.bash === 'string') handler.bash = guardCommand + carriedFlags;
-        }
-      }
-    }
+    if (carriedFlags) setGuardCommand(incoming, guardCommand + carriedFlags);
     hooks[event] = [...kept, ...incoming];
   }
 
@@ -637,10 +646,8 @@ export function removeOurHooks(raw: string): string | null {
         continue;
       }
       changed = true;
-      const record = group as Record<string, unknown>;
-      const handlers = Array.isArray(record.hooks) ? record.hooks : [];
-      const foreign = handlers.filter((h) => guardHandlers({ hooks: [h] }).length === 0);
-      if (foreign.length > 0) kept.push({ ...record, hooks: foreign });
+      const foreign = withoutOurHandlers(group);
+      if (foreign) kept.push(foreign);
     }
     if (kept.length > 0) (hooks as Record<string, unknown>)[event] = kept;
     else delete (hooks as Record<string, unknown>)[event];

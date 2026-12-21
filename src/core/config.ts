@@ -13,7 +13,8 @@ import type { CoverageLine } from './i18n.js';
 import { isAbsolute, join, resolve } from 'node:path';
 import { WEB_CHECKS } from './web-checks.js';
 import { isWeb } from './types.js';
-import type { Finding, SuppressedFinding, VibewardConfig } from './types.js';
+import type { Finding, Suppression, SuppressedFinding, VibewardConfig } from './types.js';
+import { asRecord } from './json.js';
 
 export const CONFIG_FILENAME = 'vibeward.json';
 
@@ -58,12 +59,6 @@ export interface ConfigLoad {
 
 export const EMPTY_CONFIG: ConfigLoad = { config: {}, path: null, warnings: [] };
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 /**
  * Validates the raw file into a config plus the list of what was rejected and why. Nothing
  * here throws and nothing is silently dropped: a typo in an id would otherwise look exactly
@@ -93,72 +88,12 @@ export function parseConfig(raw: string): { config: VibewardConfig; warnings: st
     config.schemaVersion = SCHEMA_VERSION;
   }
 
-  const intent = asRecord(root.intent);
-  if (root.intent !== undefined && !intent) warnings.push('"intent" must be an object — ignored');
-  if (intent) {
-    config.intent = {};
-    const ai = intent.aiCrawlers;
-    if (ai !== undefined) {
-      if (ai === 'open' || ai === 'blocked') config.intent.aiCrawlers = ai;
-      else warnings.push(`intent.aiCrawlers "${String(ai)}" must be "open" or "blocked" — ignored`);
-    }
-    const type = intent.siteType;
-    if (type !== undefined) {
-      if (typeof type === 'string' && type in BY_SITE_TYPE) {
-        config.intent.siteType = type as 'website' | 'app' | 'internal';
-      } else {
-        warnings.push(
-          `intent.siteType "${String(type)}" must be one of ${Object.keys(BY_SITE_TYPE).join(', ')} — ignored`,
-        );
-      }
-    }
-  }
-
-  if (root.suppress !== undefined) {
-    if (!Array.isArray(root.suppress)) {
-      warnings.push('"suppress" must be an array — ignored');
-    } else {
-      const allowed = suppressibleIds();
-      const kept = [];
-      for (const entry of root.suppress) {
-        const item = asRecord(entry);
-        const id = typeof item?.id === 'string' ? item.id : null;
-        const reason = typeof item?.reason === 'string' ? item.reason.trim() : '';
-        if (!id) {
-          warnings.push('a suppress entry has no "id" — ignored');
-          continue;
-        }
-        if (!reason) {
-          warnings.push(`suppress "${id}" has no "reason" — ignored (a reason is required)`);
-          continue;
-        }
-        if (!allowed.has(id)) {
-          // Either a typo or an attempt to silence a security finding. Both must be loud.
-          warnings.push(
-            `suppress "${id}" ignored — only website checks can be suppressed, never security ones`,
-          );
-          continue;
-        }
-        kept.push({ id, reason });
-      }
-      if (kept.length > 0) config.suppress = kept;
-    }
-  }
-
-  // How often the guard may stop the person. It changes when they are asked, never what is
-  // found or what the model is told, so it sits beside `suppress` without sharing its rules.
-  const guard = asRecord(root.guard);
-  if (root.guard !== undefined && !guard) warnings.push('"guard" must be an object — ignored');
-  if (guard) {
-    const level = guard.level;
-    if (level === 'warn' || level === 'medium' || level === 'high') config.guard = { level };
-    else if (level !== undefined) {
-      warnings.push(`guard.level "${String(level)}" must be "warn", "medium" or "high" — ignored`);
-    }
-    for (const key of Object.keys(guard)) {
-      if (key !== 'level') warnings.push(`unknown key "guard.${key}" — ignored`);
-    }
-  }
+  const intent = parseIntent(root.intent, warnings);
+  if (intent) config.intent = intent;
+  const suppress = parseSuppress(root.suppress, warnings);
+  if (suppress) config.suppress = suppress;
+  const guard = parseGuard(root.guard, warnings);
+  if (guard) config.guard = guard;
 
   for (const key of Object.keys(root)) {
     if (!['schemaVersion', 'intent', 'suppress', 'guard'].includes(key)) {
@@ -167,6 +102,89 @@ export function parseConfig(raw: string): { config: VibewardConfig; warnings: st
   }
 
   return { config, warnings };
+}
+
+/** `intent`: what the owner says the site is. A value it does not know is reported, not kept. */
+function parseIntent(raw: unknown, warnings: string[]): VibewardConfig['intent'] {
+  if (raw === undefined) return undefined;
+  const intent = asRecord(raw);
+  if (!intent) {
+    warnings.push('"intent" must be an object — ignored');
+    return undefined;
+  }
+  const parsed: NonNullable<VibewardConfig['intent']> = {};
+  const ai = intent.aiCrawlers;
+  if (ai !== undefined) {
+    if (ai === 'open' || ai === 'blocked') parsed.aiCrawlers = ai;
+    else warnings.push(`intent.aiCrawlers "${String(ai)}" must be "open" or "blocked" — ignored`);
+  }
+  const type = intent.siteType;
+  if (type !== undefined) {
+    if (typeof type === 'string' && type in BY_SITE_TYPE) {
+      parsed.siteType = type as 'website' | 'app' | 'internal';
+    } else {
+      warnings.push(
+        `intent.siteType "${String(type)}" must be one of ${Object.keys(BY_SITE_TYPE).join(', ')} — ignored`,
+      );
+    }
+  }
+  return parsed;
+}
+
+/** `suppress`: website checks silenced on purpose, each with its reason. */
+function parseSuppress(raw: unknown, warnings: string[]): Suppression[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    warnings.push('"suppress" must be an array — ignored');
+    return undefined;
+  }
+  const allowed = suppressibleIds();
+  const kept: Suppression[] = [];
+  for (const entry of raw) {
+    const item = asRecord(entry);
+    const id = typeof item?.id === 'string' ? item.id : null;
+    const reason = typeof item?.reason === 'string' ? item.reason.trim() : '';
+    if (!id) {
+      warnings.push('a suppress entry has no "id" — ignored');
+      continue;
+    }
+    if (!reason) {
+      warnings.push(`suppress "${id}" has no "reason" — ignored (a reason is required)`);
+      continue;
+    }
+    if (!allowed.has(id)) {
+      // Either a typo or an attempt to silence a security finding. Both must be loud.
+      warnings.push(
+        `suppress "${id}" ignored — only website checks can be suppressed, never security ones`,
+      );
+      continue;
+    }
+    kept.push({ id, reason });
+  }
+  return kept.length > 0 ? kept : undefined;
+}
+
+/**
+ * `guard`: how often the guard may stop the person. It changes when they are asked, never what
+ * is found or what the model is told, so it sits beside `suppress` without sharing its rules.
+ */
+function parseGuard(raw: unknown, warnings: string[]): VibewardConfig['guard'] {
+  if (raw === undefined) return undefined;
+  const guard = asRecord(raw);
+  if (!guard) {
+    warnings.push('"guard" must be an object — ignored');
+    return undefined;
+  }
+  let parsed: VibewardConfig['guard'];
+  const level = guard.level;
+  if (level === 'warn' || level === 'medium' || level === 'high') parsed = { level };
+  else if (level !== undefined) {
+    warnings.push(`guard.level "${String(level)}" must be "warn", "medium" or "high" — ignored`);
+  }
+  for (const key of Object.keys(guard)) {
+    if (key !== 'level') warnings.push(`unknown key "guard.${key}" — ignored`);
+  }
+  return parsed;
 }
 
 /**
