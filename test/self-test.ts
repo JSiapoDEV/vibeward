@@ -33,14 +33,9 @@ import {
   checkServerActionAuth,
   checkExportFormulaInjection,
 } from '../src/checks/backend.js';
-import {
-  parsePage,
-  fingerprintStack,
-  robotsBlocksAI,
-  analyzeRobots,
-  checkWeb,
-  webChecksNotEvaluated,
-} from '../src/checks/web.js';
+import { checkWeb, webChecksNotEvaluated } from '../src/checks/web.js';
+import { fingerprintStack, parsePage } from '../src/checks/page.js';
+import { analyzeRobots, robotsBlocksAI } from '../src/checks/robots.js';
 import { WEB_CHECKS } from '../src/core/web-checks.js';
 import { checkPlainHttp, followPlainHttp } from '../src/checks/transport.js';
 import { checkUploadValidation, hasFileInput } from '../src/checks/uploads.js';

@@ -5,7 +5,8 @@
 // config file, and that the instructions it installs say so. Those are the properties that
 // kept getting re-litigated, and a paragraph in a README does not survive a refactor. A test
 // does.
-import { checkWeb, parsePage } from '../src/checks/web.js';
+import { checkWeb } from '../src/checks/web.js';
+import { parsePage } from '../src/checks/page.js';
 import { scanText, scanSource } from '../src/checks/secrets.js';
 import { analyzeMigrations } from '../src/checks/migrations.js';
 import { checkHeaders } from '../src/checks/headers.js';

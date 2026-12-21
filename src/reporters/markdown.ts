@@ -11,7 +11,7 @@ import { VERSION } from '../core/version.js';
 import { basename, resolve } from 'node:path';
 import { REPORT } from './strings.js';
 import type { RlsResult } from '../checks/supabase.js';
-import type { StackFingerprint } from '../checks/web.js';
+import type { StackFingerprint } from '../checks/page.js';
 import { WEB_CHECKS } from '../core/web-checks.js';
 
 const SEV_ORDER: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };

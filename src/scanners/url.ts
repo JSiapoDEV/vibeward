@@ -13,8 +13,9 @@ import { checkHeaders } from '../checks/headers.js';
 import { checkPlainHttp } from '../checks/transport.js';
 import { checkCookies, checkMixedContent } from '../checks/browser.js';
 import { contrastTrustCenter, parseTrustCenter, type TrustCenter } from '../checks/trust.js';
-import { checkWeb, parsePage, fingerprintStack, webChecksNotEvaluated } from '../checks/web.js';
-import type { StackFingerprint } from '../checks/web.js';
+import { checkWeb, webChecksNotEvaluated } from '../checks/web.js';
+import { fingerprintStack, parsePage } from '../checks/page.js';
+import type { StackFingerprint } from '../checks/page.js';
 import { readConsoleErrors } from '../checks/console.js';
 import {
   probeRLS,

@@ -3,7 +3,7 @@ import { basename, resolve } from 'node:path';
 import { buildReport } from './markdown.js';
 import { toSarif } from './sarif.js';
 import type { RlsResult } from '../checks/supabase.js';
-import type { StackFingerprint } from '../checks/web.js';
+import type { StackFingerprint } from '../checks/page.js';
 import type { Finding, SuppressedFinding } from '../core/types.js';
 import { localize, localizeFingerprint, coverageText } from '../core/i18n.js';
 import type { CoverageLine, Lang } from '../core/i18n.js';
