@@ -12,7 +12,7 @@ import { VERSION } from './core/version.js';
 import { C, log } from './core/terminal.js';
 import { runUrlScan } from './scanners/url.js';
 import { runFolderScan } from './scanners/folder.js';
-import { runGuard } from './guard/run.js';
+import { runGuard, type GuardOptions } from './guard/run.js';
 import { isGuardLevel } from './guard/verdict.js';
 import { findHost } from './guard/capabilities.js';
 import { SUPABASE_AUDIT_SQL } from './checks/supabase.js';
@@ -76,71 +76,87 @@ function usage(): void {
   log(`${C.dim}Example:  vibeward https://client-app.lovable.app --yes${C.reset}`);
 }
 
-async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
+/** Runs the command in `argv` and returns the process's exit code. */
+async function run(argv: string[]): Promise<number> {
   const cmd = argv[0];
 
   if (!cmd || cmd === '--help' || cmd === '-h') {
     usage();
-    process.exit(cmd ? 0 : 1);
+    return cmd ? 0 : 1;
   }
   if (cmd === '--version' || cmd === '-v') {
     log(VERSION);
-    process.exit(0);
-  }
-  if (cmd === 'supabase-sql') {
-    process.stdout.write(`${SUPABASE_AUDIT_SQL}\n`);
-    process.exit(0);
-  }
-  if (cmd === 'guard') {
-    // Host and moment both come from the payload on stdin, so a settings file needs no
-    // arguments and cannot be wrong about its own event. `--host` exists for the one host
-    // that sends nothing identifying, and `--block` escalates prompt matches for anyone who
-    // wants a hard stop — off by default, because a blocked prompt is a lost paragraph.
-    const flag = argv.indexOf('--host');
-    const named = flag >= 0 ? (argv[flag + 1] ?? '') : '';
-    const levelAt = argv.indexOf('--level');
-    const level = levelAt >= 0 ? argv[levelAt + 1] : undefined;
-    await runGuard({
-      host: findHost(named)?.id,
-      block: argv.includes('--block'),
-      // An unknown level is dropped rather than refused: the hook must run, and the file or
-      // the default still applies.
-      level: isGuardLevel(level) ? level : undefined,
-    });
-  }
-  if (cmd === 'init') {
-    // Loaded on demand: the installer carries every template as a string, and a plain
-    // scan has no reason to parse any of it.
-    const { runInit } = await import('./init/run.js');
-    const args = parseArgs(argv.slice(1));
-    await runInit({
-      scope: args.scope,
-      targets: args.targets,
-      moments: args.moments,
-      level: args.level,
-      all: args.all,
-      yes: args.yes,
-    });
-  }
-  if (cmd === 'scan') {
-    const args = parseArgs(argv.slice(1));
-    if (!args.target) {
-      log(`${C.red}scan needs a folder path: vibeward scan ./my-app${C.reset}`);
-      process.exit(1);
-    }
-    runFolderScan(args.target, args);
+    return 0;
   }
 
-  const args = parseArgs(argv);
-  if (!args.target) {
-    usage();
-    process.exit(1);
+  switch (cmd) {
+    case 'supabase-sql':
+      process.stdout.write(`${SUPABASE_AUDIT_SQL}\n`);
+      return 0;
+
+    case 'guard':
+      return runGuard(guardOptions(argv));
+
+    case 'init': {
+      // Loaded on demand: the installer carries every template as a string, and a plain
+      // scan has no reason to parse any of it.
+      const { runInit } = await import('./init/run.js');
+      const args = parseArgs(argv.slice(1));
+      return runInit({
+        scope: args.scope,
+        targets: args.targets,
+        moments: args.moments,
+        level: args.level,
+        all: args.all,
+        yes: args.yes,
+      });
+    }
+
+    case 'scan': {
+      const args = parseArgs(argv.slice(1));
+      if (!args.target) {
+        log(`${C.red}scan needs a folder path: vibeward scan ./my-app${C.reset}`);
+        return 1;
+      }
+      return runFolderScan(args.target, args);
+    }
+
+    default: {
+      const args = parseArgs(argv);
+      if (!args.target) {
+        usage();
+        return 1;
+      }
+      return runUrlScan(args.target, args);
+    }
   }
-  await runUrlScan(args.target, args);
 }
 
-main().catch((err: unknown) => {
-  console.error(`\n${C.red}Error:${C.reset}`, err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+/**
+ * Host and moment both come from the payload on stdin, so a settings file needs no arguments
+ * and cannot be wrong about its own event. `--host` exists for the one host that sends nothing
+ * identifying, and `--block` escalates prompt matches for anyone who wants a hard stop — off by
+ * default, because a blocked prompt is a lost paragraph.
+ */
+function guardOptions(argv: string[]): GuardOptions {
+  const flag = argv.indexOf('--host');
+  const named = flag >= 0 ? (argv[flag + 1] ?? '') : '';
+  const levelAt = argv.indexOf('--level');
+  const level = levelAt >= 0 ? argv[levelAt + 1] : undefined;
+  return {
+    host: findHost(named)?.id,
+    block: argv.includes('--block'),
+    // An unknown level is dropped rather than refused: the hook must run, and the file or
+    // the default still applies.
+    level: isGuardLevel(level) ? level : undefined,
+  };
+}
+
+// The one place the process exits: every command returns its code to here.
+run(process.argv.slice(2)).then(
+  (code) => process.exit(code),
+  (err: unknown) => {
+    console.error(`\n${C.red}Error:${C.reset}`, err instanceof Error ? err.message : err);
+    process.exit(1);
+  },
+);

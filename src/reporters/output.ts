@@ -93,7 +93,7 @@ const REPORT_STEM: Record<Lang, string> = { en: 'vibeward-report', es: 'informe'
 const SCHEMA_VERSION = 6;
 
 /**
- * Writes every byte to stdout before returning, then the caller may exit.
+ * Writes every byte to stdout before returning, so the process may exit right after.
  *
  * `process.stdout.write()` followed by `process.exit()` silently truncates at the pipe
  * buffer — 64 KB on macOS — because Node makes stdout non-blocking when it is a pipe and
@@ -125,7 +125,10 @@ export function reportName(target: string): string {
   return clean || 'scan';
 }
 
-/** Builds the report, writes outputs, prints the summary, and sets the exit code. */
+/**
+ * Builds the report, writes the outputs and prints the summary. Returns the exit code: 2 when
+ * the scan found a critical security finding, 0 otherwise.
+ */
 export function finish(
   target: string,
   findings: Finding[],
@@ -133,7 +136,7 @@ export function finish(
   scanned: CoverageEntry[],
   opts: FinishOptions,
   extras: FinishExtras = {},
-): never {
+): number {
   const dateISO = opts.date ?? todayISO();
   const lang: Lang = opts.lang ?? 'en';
   // Translated once, here, so the markdown, the JSON payload and the SARIF file can never
@@ -211,7 +214,7 @@ export function finish(
   } else {
     printSummary(run, writeReportFiles(run));
   }
-  process.exit(report.counts.critical > 0 ? 2 : 0);
+  return report.counts.critical > 0 ? 2 : 0;
 }
 
 type Report = ReturnType<typeof buildReport>;

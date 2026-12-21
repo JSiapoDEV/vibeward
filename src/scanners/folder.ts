@@ -605,8 +605,8 @@ function readHistory(
   return { deleted, coverage: rows };
 }
 
-/** White-box: scan a local folder (code + Supabase migrations) plus an optional export. */
-export function runFolderScan(dir: string, args: Args): never {
+/** White-box: scan a local folder (code + Supabase migrations) plus an optional export. Returns the exit code. */
+export function runFolderScan(dir: string, args: Args): number {
   log(`${C.gray}▸ Scanning folder ${dir}…${C.reset}`);
   const { findings, filesScanned, migrations, supabaseContext, signals } = scanFolder(dir);
   log(
@@ -647,5 +647,12 @@ export function runFolderScan(dir: string, args: Args): never {
     ignoreUnchecked: supabaseContext ? [] : [AREA.supabaseRls],
   });
 
-  finish(dir, findings, null, scanned, { ...args, active: false, folder: true }, { pending });
+  return finish(
+    dir,
+    findings,
+    null,
+    scanned,
+    { ...args, active: false, folder: true },
+    { pending },
+  );
 }

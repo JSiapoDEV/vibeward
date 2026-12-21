@@ -86,8 +86,8 @@ interface WebsiteResult {
 
 type ProbeConsent = (service: string, endpoint: string) => Promise<boolean>;
 
-/** Black-box: scan a live URL from the outside. */
-export async function runUrlScan(rawTarget: string, args: Args): Promise<never> {
+/** Black-box: scan a live URL from the outside. Returns the exit code. */
+export async function runUrlScan(rawTarget: string, args: Args): Promise<number> {
   const target = normalizeUrl(rawTarget);
 
   if (args.passive) {
@@ -97,6 +97,7 @@ export async function runUrlScan(rawTarget: string, args: Args): Promise<never> 
   }
 
   const mainPage = await fetchMainPage(target);
+  if (!mainPage) return 1;
   const scan: UrlScan = {
     target,
     args,
@@ -206,15 +207,15 @@ function askBeforeProbing(args: Args): ProbeConsent {
   };
 }
 
-/** The target's first response, or the end of the run: without it there is nothing to scan. */
-async function fetchMainPage(target: string): Promise<FetchResult> {
+/** The target's first response, or null when it cannot be reached: then there is nothing to scan. */
+async function fetchMainPage(target: string): Promise<FetchResult | null> {
   write(`${C.gray}▸ Fetching main page…${C.reset}`);
   const mainPage = await fetchText(target);
   if (!mainPage.ok) {
     log(
       `\n${C.red}Could not reach ${target} (status ${mainPage.status}${mainPage.error ? `: ${mainPage.error}` : ''}).${C.reset}`,
     );
-    process.exit(1);
+    return null;
   }
   log(` ${C.green}ok${C.reset} (${mainPage.status})`);
   return mainPage;
@@ -614,7 +615,7 @@ function report(
     website: WebsiteResult;
     loaded: ConfigLoad | null;
   },
-): never {
+): number {
   const { target, args, cov } = scan;
   const { rls, trustCenter, website, loaded } = results;
 

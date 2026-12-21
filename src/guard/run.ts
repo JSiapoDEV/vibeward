@@ -158,7 +158,8 @@ export function resolveLevel(opts: GuardOptions, cwd: string | undefined): Guard
   return isGuardLevel(fromFile) ? fromFile : DEFAULT_GUARD_LEVEL;
 }
 
-export async function runGuard(opts: GuardOptions = {}): Promise<never> {
+/** The `guard` command: reads the hook payload on stdin, answers on stdout/stderr, returns the exit code. */
+export async function runGuard(opts: GuardOptions = {}): Promise<number> {
   let result: ReturnType<typeof evaluate>;
 
   // Fail OPEN, always. This wrapper is the difference between a bug in vibeward being a missed
@@ -189,7 +190,7 @@ export async function runGuard(opts: GuardOptions = {}): Promise<never> {
       const sessionId = result.incoming.sessionId ?? '';
       const end = endOfTurn(result.host, takeSeen(sessionId), level);
       if (end.stdout) process.stdout.write(end.stdout);
-      process.exit(0);
+      return 0;
     }
     // Only where the host will show the summary: elsewhere the file would never be read.
     if (result.host.summary && result.incoming.sessionId) {
@@ -201,10 +202,10 @@ export async function runGuard(opts: GuardOptions = {}): Promise<never> {
     process.stderr.write(
       `vibeward guard could not run: ${err instanceof Error ? err.message : String(err)}\n`,
     );
-    process.exit(0);
+    return 0;
   }
 
-  if (result.verdict.risks.length === 0) process.exit(0);
+  if (result.verdict.risks.length === 0) return 0;
 
   // Only ever rides along with a real match. Appending it to every quiet run would put a
   // maintenance notice into thousands of unrelated conversations, which is how a useful nudge
@@ -213,5 +214,5 @@ export async function runGuard(opts: GuardOptions = {}): Promise<never> {
 
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(`${result.stderr}\n${stale ? `${stale}\n` : ''}`);
-  process.exit(result.code);
+  return result.code;
 }

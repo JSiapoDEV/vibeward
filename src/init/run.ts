@@ -94,17 +94,25 @@ function safeRead(path: string): string | null {
   }
 }
 
+/** Ends `init` early — a cancel, a missing terminal, nothing to do — with the exit code to use. */
+class InitStopped extends Error {
+  constructor(readonly code: number) {
+    super(`init stopped with exit code ${code}`);
+  }
+}
+
 function bail(lines: string[]): never {
   for (const line of lines) log(line);
-  process.exit(1);
+  throw new InitStopped(1);
 }
 
 function cancelled(): never {
   log(`\n${C.gray}Nothing was written.${C.reset}\n`);
-  process.exit(0);
+  throw new InitStopped(0);
 }
 
-function usage(): never {
+/** `init` without a terminal and without the flags that would answer its questions. */
+function needsTerminal(): never {
   return bail([
     `${C.red}vibeward init needs a terminal to ask its questions.${C.reset}`,
     `${C.dim}Pass the answers instead:${C.reset}`,
@@ -480,7 +488,18 @@ function writeRow(plan: PlanRow, cwd: string, home: string): void {
 // Command
 // ---------------------------------------------------------------------------
 
-export async function runInit(opts: InitOptions): Promise<never> {
+/** The `init` command. Returns the exit code: 1 only when it could not ask what it needed. */
+export async function runInit(opts: InitOptions): Promise<number> {
+  try {
+    await install(opts);
+    return 0;
+  } catch (err) {
+    if (err instanceof InitStopped) return err.code;
+    throw err;
+  }
+}
+
+async function install(opts: InitOptions): Promise<void> {
   const cwd = process.cwd();
   const home = homedir();
 
@@ -515,7 +534,7 @@ export async function runInit(opts: InitOptions): Promise<never> {
         ? `\n${C.green}Everything is already in place.${C.reset}\n`
         : `\n${C.yellow}Nothing to write — see the reasons above.${C.reset}\n`,
     );
-    process.exit(0);
+    return;
   }
   if (pending.some((r) => r.action === 'merge')) {
     log(
@@ -542,8 +561,6 @@ export async function runInit(opts: InitOptions): Promise<never> {
   log(
     `\n  ${C.dim}Try it:${C.reset} ${C.cyan}npx vibeward@latest https://your-site.com --passive --yes${C.reset}\n`,
   );
-
-  process.exit(0);
 }
 
 /** What the person chose to install: from the flags, or asked for what the flags left out. */
@@ -559,7 +576,7 @@ interface InstallChoice {
 async function chooseInstall(opts: InitOptions, cwd: string, home: string): Promise<InstallChoice> {
   const needsScope = !opts.scope;
   const needsTargets = !opts.all && (opts.targets?.length ?? 0) === 0;
-  if ((needsScope || needsTargets) && !isInteractive()) usage();
+  if ((needsScope || needsTargets) && !isInteractive()) needsTerminal();
 
   const scope = opts.scope ?? (await askScope(cwd, home));
   if (!scope) cancelled();
@@ -575,7 +592,7 @@ async function chooseInstall(opts: InitOptions, cwd: string, home: string): Prom
 
   if (chosen.length === 0) {
     log(`\n${C.gray}No targets selected. Nothing was written.${C.reset}\n`);
-    process.exit(0);
+    throw new InitStopped(0);
   }
 
   const guardable = chosen.some((t) => t.guardable === true);
