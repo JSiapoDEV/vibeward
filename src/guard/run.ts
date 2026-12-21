@@ -18,11 +18,11 @@ import {
   scanWriteMoment,
 } from './moments.js';
 import { remember, summaryText, takeSeen, type Seen } from './session.js';
+import type { GuardLevel } from '../core/types.js';
 import {
   DEFAULT_GUARD_LEVEL,
   isGuardLevel,
   type Action,
-  type GuardLevel,
   type Moment,
   type Risk,
   type Verdict,

@@ -5,6 +5,7 @@ import {
   asBrowserBound,
   asLocalOnly,
   BROWSER_ENV_PREFIX,
+  sourceLine,
   mergeRepeatedSecrets,
   scanSource,
 } from '../checks/secrets.js';
@@ -382,9 +383,7 @@ function secretsIn(content: string, rel: string, localOnly: boolean): Finding[] 
   if (!localOnly) return secrets;
   return secrets.map((f) =>
     // Judged by the line it sits on: a `VITE_` key is not local, it ships.
-    BROWSER_ENV_PREFIX.test(content.split('\n')[Number(f.source?.split(':').pop()) - 1] ?? '')
-      ? asBrowserBound(f)
-      : asLocalOnly(f),
+    BROWSER_ENV_PREFIX.test(sourceLine(content, f.source)) ? asBrowserBound(f) : asLocalOnly(f),
   );
 }
 
@@ -459,7 +458,6 @@ function committedEnvFile(
  * that means something and one that only looks like it does.
  */
 export function folderCoverage(input: {
-  dir: string;
   filesScanned: number;
   migrations: number;
   supabaseContext: boolean;
@@ -608,7 +606,8 @@ function readHistory(
 /** White-box: scan a local folder (code + Supabase migrations) plus an optional export. Returns the exit code. */
 export function runFolderScan(dir: string, args: Args): number {
   log(`${C.gray}▸ Scanning folder ${dir}…${C.reset}`);
-  const { findings, filesScanned, migrations, supabaseContext, signals } = scanFolder(dir);
+  const view = gitView(dir);
+  const { findings, filesScanned, migrations, supabaseContext, signals } = scanFolder(dir, view);
   log(
     `${C.gray}▸ ${filesScanned} file(s) scanned, ${migrations.length} SQL file(s) found${C.reset}`,
   );
@@ -617,7 +616,6 @@ export function runFolderScan(dir: string, args: Args): number {
   if (args.supabaseJson) findings.push(...loadSupabaseExport(args.supabaseJson));
 
   const scanned = folderCoverage({
-    dir,
     filesScanned,
     migrations: migrations.length,
     supabaseContext,
@@ -630,7 +628,7 @@ export function runFolderScan(dir: string, args: Args): number {
     const history = readHistory(dir, findings);
     findings.push(...history.deleted);
     scanned.push(...history.coverage);
-  } else if (gitView(dir)) {
+  } else if (view) {
     scanned.push(
       entry(
         AREA.gitHistory,

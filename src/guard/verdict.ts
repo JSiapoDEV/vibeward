@@ -3,9 +3,9 @@
 // The shape exists so a rule is written once. Six hosts disagree about file paths, event
 // names, JSON keys and exit codes, but they all answer the same three questions: what moment
 // is this, what did we find, and how hard should we push. Everything host-specific lives in
-// guard/hosts/*; nothing in this file knows a host exists.
+// guard/hosts.ts; nothing in this file knows a host exists.
 
-import type { Severity } from '../core/types.js';
+import type { GuardLevel, Severity } from '../core/types.js';
 
 /**
  * The three moments risk enters an agent session.
@@ -31,22 +31,6 @@ export type Moment = 'prompt' | 'action' | 'content';
  * `deny` — refuse outright. Reserved for hosts that offer nothing softer.
  */
 export type Action = 'note' | 'ask' | 'deny';
-
-/**
- * How often the guard may interrupt the person, chosen by them.
- *
- * `warn`   — never interrupts. Every match reaches the model as a note, and the person sees
- *            them all in the summary at the end of the turn. For someone who leaves the agent
- *            running and reviews afterwards.
- * `medium` — the default. Asks before a CRITICAL change the agent chose to make; everything
- *            else is a note plus the summary.
- * `high`   — asks before any flagged change, refuses a critical one, and stops a critical
- *            prompt.
- *
- * No level approves anything on the person's behalf. The softest answer is still a note the
- * model reads; the summary exists so that a note the person never saw is not a note lost.
- */
-export type GuardLevel = 'warn' | 'medium' | 'high';
 
 export const GUARD_LEVELS: GuardLevel[] = ['warn', 'medium', 'high'];
 
@@ -79,12 +63,6 @@ export interface Verdict {
   moment: Moment;
   risks: Risk[];
   action: Action;
-}
-
-export const CLEAN: Verdict = { moment: 'prompt', risks: [], action: 'note' };
-
-export function isClean(v: Verdict): boolean {
-  return v.risks.length === 0;
 }
 
 /**

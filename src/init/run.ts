@@ -19,7 +19,8 @@ import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { DEFAULT_GUARD_LEVEL, isGuardLevel } from '../guard/verdict.js';
-import type { GuardLevel, Moment } from '../guard/verdict.js';
+import type { Moment } from '../guard/verdict.js';
+import type { GuardLevel, Scope } from '../core/types.js';
 import type { Choice } from '../core/prompt.js';
 import { isInteractive, multiselect, select } from '../core/prompt.js';
 import { C, confirm, log } from '../core/terminal.js';
@@ -29,13 +30,13 @@ import { findHost } from '../guard/capabilities.js';
 import { ignoreOwnFolder } from '../reporters/files.js';
 import type { RenderContext } from './templates.js';
 import { MARK, MARKER_START } from './templates.js';
-import type { Scope, Target, TargetFile } from './targets.js';
+import type { Target, TargetFile } from './targets.js';
 import { TARGETS, findTarget, targetsFor } from './targets.js';
 import { asRecord } from '../core/json.js';
 import { mergeHookSettings, mergeMarkers, removeOurHooks } from './merge.js';
 
 export interface InitOptions {
-  scope?: 'project' | 'user';
+  scope?: Scope;
   targets?: string[];
   moments?: string[];
   level?: GuardLevel;
@@ -44,13 +45,13 @@ export interface InitOptions {
 }
 
 /** `merge` covers both "replace our block" and "regenerate our own file". */
-type Action = 'create' | 'merge' | 'skip';
+type FileAction = 'create' | 'merge' | 'skip';
 
 interface PlanRow {
   target: Target;
   file: TargetFile;
   path: string;
-  action: Action;
+  action: FileAction;
   detail: string;
   /** Exactly what will land on disk. Null when nothing will be written. */
   content: string | null;
@@ -133,7 +134,7 @@ function needsTerminal(): never {
 function row(
   target: Target,
   file: TargetFile,
-  action: Action,
+  action: FileAction,
   detail: string,
   content: string | null,
 ): PlanRow {
@@ -412,10 +413,6 @@ function resolveGuardContext(
 // ---------------------------------------------------------------------------
 
 /**
- * Copies the file aside before the first time vibeward changes it. Only the first time: a
- * second run must not bury the pristine original under its own output.
- */
-/**
  * Whether git already holds this exact file: tracked, with nothing staged or unstaged. Then the
  * commit is the backup — `git checkout -- <file>` restores it — and a copy is only noise.
  */
@@ -430,6 +427,10 @@ export function gitHasIt(path: string): boolean {
   );
 }
 
+/**
+ * Copies the file aside before the first time vibeward changes it. Only the first time: a
+ * second run must not bury the pristine original under its own output.
+ */
 function backupOnce(path: string, cwd: string, home: string): string | null {
   // A file git already has committed, unchanged, needs no copy: the commit is the backup.
   if (gitHasIt(path)) return null;
@@ -527,8 +528,8 @@ async function install(opts: InitOptions): Promise<void> {
   // to touch is not installed, and saying otherwise would be the whole point of this command,
   // missed.
   const installed = rows.filter((r) => r.content !== null || r.detail === UP_TO_DATE);
-  const pending = rows.filter((r) => r.content !== null);
-  if (pending.length === 0) {
+  const toWrite = rows.filter((r) => r.content !== null);
+  if (toWrite.length === 0) {
     log(
       installed.length === rows.length
         ? `\n${C.green}Everything is already in place.${C.reset}\n`
@@ -536,19 +537,19 @@ async function install(opts: InitOptions): Promise<void> {
     );
     return;
   }
-  if (pending.some((r) => r.action === 'merge')) {
+  if (toWrite.some((r) => r.action === 'merge')) {
     log(
       `\n${C.dim}Existing files are merged, never overwritten. One git already has committed is not copied — git keeps the original; anything else is copied to .vibeward/backups/ first.${C.reset}`,
     );
   }
 
   if (!opts.yes && isInteractive()) {
-    const ok = await confirm(`\n${C.bold}Write ${pending.length} file(s)?${C.reset} [y/N] `);
+    const ok = await confirm(`\n${C.bold}Write ${toWrite.length} file(s)?${C.reset} [y/N] `);
     if (!ok) cancelled();
   }
 
   log('');
-  for (const r of pending) writeRow(r, cwd, home);
+  for (const r of toWrite) writeRow(r, cwd, home);
 
   // The Claude Code project hooks are personal now: keep git from offering the file, and take
   // the ones an earlier version wrote out of the shared settings, so they do not run twice.

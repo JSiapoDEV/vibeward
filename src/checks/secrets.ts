@@ -981,11 +981,30 @@ export function extractSupabaseConfig(text: string): SupabaseConfig | null {
 }
 
 /**
- * Env names a bundler copies into the JavaScript the browser downloads. A key under one of them
- * is public in production however carefully the `.env` itself is ignored.
+ * Env name prefixes a bundler copies into the JavaScript the browser downloads. A key under one
+ * of them is public in production however carefully the `.env` itself is ignored.
  */
-export const BROWSER_ENV_PREFIX =
-  /^\s*(?:export\s+)?(?:NEXT_PUBLIC_|VITE_|PUBLIC_|REACT_APP_|EXPO_PUBLIC_|GATSBY_|NUXT_PUBLIC_|VUE_APP_)/;
+export const BROWSER_ENV_PREFIXES = [
+  'NEXT_PUBLIC_',
+  'VITE_',
+  'PUBLIC_',
+  'REACT_APP_',
+  'EXPO_PUBLIC_',
+  'GATSBY_',
+  'NUXT_PUBLIC_',
+  'VUE_APP_',
+];
+
+/** A `.env` line whose name starts with one of BROWSER_ENV_PREFIXES. */
+export const BROWSER_ENV_PREFIX = new RegExp(
+  `^\\s*(?:export\\s+)?(?:${BROWSER_ENV_PREFIXES.join('|')})`,
+);
+
+/** The line a finding sits on, read back from its `path:line` source; empty when it has none. */
+export function sourceLine(text: string, source: string | undefined): string {
+  const n = Number(source?.match(/:(\d+)$/)?.[1]);
+  return Number.isFinite(n) ? (text.split('\n')[n - 1] ?? '') : '';
+}
 
 /**
  * A key in an ignored `.env` under a browser prefix (`VITE_…`). It was going to be called

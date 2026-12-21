@@ -8,7 +8,7 @@
 
 import { scanIntent } from '../checks/intent.js';
 import { scanInjection } from '../checks/injection.js';
-import { scanSource } from '../checks/secrets.js';
+import { BROWSER_ENV_PREFIXES, scanSource, sourceLine } from '../checks/secrets.js';
 import { analyzeMigrations } from '../checks/migrations.js';
 import { checkUploadValidation } from '../checks/uploads.js';
 import type { Finding, Severity } from '../core/types.js';
@@ -39,14 +39,7 @@ const ENV_SAMPLE = /(^|[\\/])\.env\.(example|sample|template|dist|defaults)$/i;
  * `NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY=…` is a correct-looking line in a correct-looking
  * file, and it ships the key to every visitor. Skipping `.env` wholesale made that invisible.
  */
-const PUBLIC_PREFIX =
-  /^\s*(?:export\s+)?(NEXT_PUBLIC_|VITE_|PUBLIC_|REACT_APP_|EXPO_PUBLIC_|GATSBY_|NUXT_PUBLIC_|VUE_APP_)/im;
-
-/** The line a finding sits on, so an env key can be judged by its own name. */
-function lineOf(text: string, source: string | undefined): string {
-  const n = Number(source?.match(/:(\d+)$/)?.[1]);
-  return Number.isFinite(n) ? (text.split('\n')[n - 1] ?? '') : '';
-}
+const PUBLIC_PREFIX = new RegExp(`^\\s*(?:export\\s+)?(${BROWSER_ENV_PREFIXES.join('|')})`, 'im');
 
 /** Test and fixture paths, where a fake key is the point. */
 const FIXTURE =
@@ -175,7 +168,7 @@ export function scanWriteMoment({ filePath, content }: PendingWrite): Risk[] {
 
   if (!FIXTURE.test(filePath)) {
     for (const f of scanSource(content, filePath)) {
-      const line = lineOf(content, f.source);
+      const line = sourceLine(content, f.source);
       // In a real `.env`, only a key the bundler will publish is a finding — the rest are
       // secrets sitting exactly where they belong.
       if (isEnv && !PUBLIC_PREFIX.test(line)) continue;

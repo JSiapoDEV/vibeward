@@ -83,8 +83,6 @@ export const AREA = {
   websiteQuality: 'website_quality',
 } as const;
 
-export type Area = (typeof AREA)[keyof typeof AREA];
-
 /**
  * Collects coverage as the scan runs.
  *

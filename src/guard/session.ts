@@ -18,8 +18,8 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Severity } from '../core/types.js';
-import type { Action, GuardLevel, Moment, Verdict } from './verdict.js';
+import type { GuardLevel, Severity } from '../core/types.js';
+import type { Action, Moment, Verdict } from './verdict.js';
 
 /** One match, as the person will read it at the end of the turn. */
 export interface Seen {

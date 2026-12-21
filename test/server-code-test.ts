@@ -252,7 +252,6 @@ console.log('\n2. File uploads — a type check the sender writes is not a check
 
   // Coverage: the folder scan says it looked; the URL scan can only ever say it could not.
   const cov = folderCoverage({
-    dir: '.',
     filesScanned: 3,
     migrations: 0,
     supabaseContext: false,

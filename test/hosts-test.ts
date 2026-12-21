@@ -19,7 +19,8 @@ import { mergeHookSettings } from '../src/init/merge.js';
 import { detectHost } from '../src/guard/hosts.js';
 import { HOSTS, findHost } from '../src/guard/capabilities.js';
 import { hookFile, isSharedSettings } from '../src/init/hooks.js';
-import type { GuardLevel, Moment } from '../src/guard/verdict.js';
+import type { Moment } from '../src/guard/verdict.js';
+import type { GuardLevel } from '../src/core/types.js';
 import { assert, done } from './harness.js';
 
 const ALL: Moment[] = ['prompt', 'action', 'content'];

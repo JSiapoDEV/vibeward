@@ -56,6 +56,12 @@ import type { Finding, SuppressedFinding, SupabaseConfig, VibewardConfig } from 
 
 const MAX_BUNDLES = 40;
 
+/** Source maps are looked for in the first bundles only: one found is enough to report. */
+const SOURCE_MAP_BUNDLES = 12;
+
+/** Imports are followed out of the first bundles only; later ones are reached, not expanded. */
+const EXPANDED_BUNDLES = 11;
+
 /** What one URL scan has learned so far. Every phase reads it and adds to it. */
 interface UrlScan {
   target: string;
@@ -305,7 +311,7 @@ async function scanShippedCode(scan: UrlScan): Promise<void> {
     findings.push(...scanText(bundle.body, url));
     learnFrom(scan, bundle.body);
 
-    if (!sourceMapFound && count <= 12) {
+    if (!sourceMapFound && count <= SOURCE_MAP_BUNDLES) {
       const sm = await checkSourceMap(url, bundle.body);
       if (sm) {
         findings.push(sm);
@@ -313,7 +319,7 @@ async function scanShippedCode(scan: UrlScan): Promise<void> {
       }
     }
 
-    if (count < 12) {
+    if (count <= EXPANDED_BUNDLES) {
       for (const m of discoverChunksFromBundle(bundle.body, url)) {
         if (!scannedBundles.has(m)) chunkQueue.push(m);
       }

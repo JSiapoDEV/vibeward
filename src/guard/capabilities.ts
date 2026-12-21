@@ -281,13 +281,6 @@ export function findHost(id: string): Host | null {
   return HOSTS.find((h) => h.id === id) ?? null;
 }
 
-/** The moments this host can do anything useful at all with. */
-export function usableMoments(host: Host): Moment[] {
-  return (['prompt', 'action', 'content'] as Moment[]).filter(
-    (m) => host.moments[m].event !== null,
-  );
-}
-
 /**
  * One line per moment, in plain words, for the `init` picker and its summary. This is the
  * "explain, do not just install" half of the contract: a user choosing between hosts has to

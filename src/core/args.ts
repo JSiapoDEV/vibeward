@@ -1,5 +1,6 @@
 import { isLang } from './i18n.js';
 import type { Lang } from './i18n.js';
+import type { GuardLevel, Scope } from './types.js';
 
 export interface Args {
   target?: string;
@@ -42,7 +43,7 @@ export interface Args {
    */
   lang?: Lang;
   /** `init` only: where to install. */
-  scope?: 'project' | 'user';
+  scope?: Scope;
   /** `init` only: which targets to write, bypassing the interactive picker. */
   targets?: string[];
   /** `init` only: which moments the guard should watch (`prompt`, `action`, `content`). */
@@ -50,7 +51,7 @@ export interface Args {
   /** `init` only: every target available for the chosen scope. */
   all?: boolean;
   /** `init` only: how often the guard may interrupt (`warn`, `medium`, `high`). */
-  level?: 'warn' | 'medium' | 'high';
+  level?: GuardLevel;
 }
 
 export function parseArgs(argv: string[]): Args {

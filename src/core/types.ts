@@ -101,8 +101,8 @@ export interface VibewardConfig {
   schemaVersion?: number;
   intent?: VibewardIntent;
   suppress?: Suppression[];
-  /** How often the guard may interrupt: see `GuardLevel` in guard/verdict.ts. */
-  guard?: { level?: 'warn' | 'medium' | 'high' };
+  /** How often the guard may interrupt. */
+  guard?: { level?: GuardLevel };
 }
 
 /** A finding that was produced, failed, and was silenced by config — never deleted. */
@@ -119,3 +119,22 @@ export interface SupabaseConfig {
   /** How the probe key was classified, for reporting. */
   keyKind?: 'anon-jwt' | 'publishable' | 'secret';
 }
+
+/**
+ * How often the guard may interrupt the person, chosen by them.
+ *
+ * `warn`   — never interrupts. Every match reaches the model as a note, and the person sees
+ *            them all in the summary at the end of the turn. For someone who leaves the agent
+ *            running and reviews afterwards.
+ * `medium` — the default. Asks before a CRITICAL change the agent chose to make; everything
+ *            else is a note plus the summary.
+ * `high`   — asks before any flagged change, refuses a critical one, and stops a critical
+ *            prompt.
+ *
+ * No level approves anything on the person's behalf. The softest answer is still a note the
+ * model reads; the summary exists so that a note the person never saw is not a note lost.
+ */
+export type GuardLevel = 'warn' | 'medium' | 'high';
+
+/** Where `init` installs: this project, or the user's own settings for every project. */
+export type Scope = 'project' | 'user';

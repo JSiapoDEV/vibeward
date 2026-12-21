@@ -55,7 +55,6 @@ export interface ReportStrings {
   fWhy: string;
   fReferences: string;
   fPages: string;
-  fChecklist: (n: number) => string;
 
   webTitle: string;
   webBlurb: string;
@@ -165,7 +164,6 @@ const EN: ReportStrings = {
   fWhy: 'What to do',
   fReferences: 'References',
   fPages: 'Pages',
-  fChecklist: (n) => `_Checklist item ${n}._`,
 
   webTitle: 'Website quality & AI visibility',
   webBlurb:
@@ -289,7 +287,6 @@ const ES: ReportStrings = {
   fWhy: 'Qué hacer',
   fReferences: 'Referencias',
   fPages: 'Páginas',
-  fChecklist: (n) => `_Punto ${n} de la checklist._`,
 
   webTitle: 'Calidad del sitio y visibilidad ante las IA',
   webBlurb:

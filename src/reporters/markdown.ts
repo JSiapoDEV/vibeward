@@ -125,7 +125,6 @@ export interface ReportOutput {
   /** Website quality only — reported apart, never gating. */
   webCounts: SeverityCounts;
   verdict: string;
-  totalCrit: number;
   /**
    * Per-check state of the website pass, computed once and handed to whoever needs it.
    *
@@ -271,7 +270,6 @@ export function buildReport(input: ReportInput): ReportOutput {
     counts,
     webCounts: tally(web),
     verdict: r.verdict,
-    totalCrit: counts.critical + counts.high,
     webCoverage: r.hasWeb
       ? webCheckCoverage(r.consoleChecked, r.notApplicable, r.notEvaluated)
       : [],
@@ -376,7 +374,7 @@ function securityFinding(f: Finding, n: number, t: ReportStrings): string {
   if (f.references?.length) {
     md += `**${t.fReferences}:** ${f.references.map((r) => `<${r}>`).join(' · ')}\n\n`;
   }
-  // The checklist number stays in the JSON and the SARIF, where a tool can use it. In the
+  // The checklist number stays in the JSON, where a tool can use it. In the
   // report it pointed at a list the reader does not have.
   return md;
 }

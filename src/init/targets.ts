@@ -12,14 +12,13 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Moment } from '../guard/verdict.js';
+import type { Scope } from '../core/types.js';
 import { HOSTS, explain, type Host } from '../guard/capabilities.js';
 import { hookFile, isSharedSettings } from './hooks.js';
 import type { RenderContext } from './templates.js';
 import { GH_WORKFLOW, agentsBlock, claudeMdBlock, skillFile } from './templates.js';
 
 export type { RenderContext };
-
-export type Scope = 'project' | 'user';
 
 /**
  * `create` owns the whole file; `merge-json` inserts our hooks into a settings file the user

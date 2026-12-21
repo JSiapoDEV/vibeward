@@ -256,7 +256,6 @@ console.log('\nContract — a config file cannot turn a failure into "not evalua
 console.log('\nContract — a folder scan admits what a folder cannot show\n');
 {
   const supabaseNoSql = folderCoverage({
-    dir: '.',
     filesScanned: 40,
     migrations: 0,
     supabaseContext: true,
@@ -276,7 +275,6 @@ console.log('\nContract — a folder scan admits what a folder cannot show\n');
   );
 
   const plain = folderCoverage({
-    dir: '.',
     filesScanned: 40,
     migrations: 0,
     supabaseContext: false,
