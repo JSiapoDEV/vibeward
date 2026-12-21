@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { coverage } from './i18n.js';
 import type { CoverageLine } from './i18n.js';
 import { isAbsolute, join, resolve } from 'node:path';
-import { WEB_CHECKS } from '../checks/web.js';
+import { WEB_CHECKS } from './web-checks.js';
 import { isWeb } from './types.js';
 import type { Finding, SuppressedFinding, VibewardConfig } from './types.js';
 

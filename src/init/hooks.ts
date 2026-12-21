@@ -11,7 +11,7 @@
 // installs cleanly, it runs nothing, and the user believes they are covered.
 
 import type { Moment } from '../guard/verdict.js';
-import type { Host, HostId } from './capabilities.js';
+import type { Host, HostId } from '../guard/capabilities.js';
 import { MARK } from './templates.js';
 
 export interface HookContext {

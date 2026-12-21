@@ -12,7 +12,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Moment } from '../guard/verdict.js';
-import { HOSTS, explain, type Host } from './capabilities.js';
+import { HOSTS, explain, type Host } from '../guard/capabilities.js';
 import { hookFile, isSharedSettings } from './hooks.js';
 import type { RenderContext } from './templates.js';
 import { GH_WORKFLOW, agentsBlock, claudeMdBlock, skillFile } from './templates.js';

@@ -116,7 +116,7 @@ reading `src/` rather than the README.
 | Intent rules (the prompt moment)          | **9**  | `src/checks/intent.ts:91`–`:245`                     |
 | Content rules (the read moment)           | **4**  | `src/checks/injection.ts`                            |
 | Command rules (the action moment)         | **4**  | `src/guard/moments.ts:222`–`:274`                    |
-| Guard-supported editors                   | **7**  | `src/init/capabilities.ts`                           |
+| Guard-supported editors                   | **7**  | `src/guard/capabilities.ts`                           |
 | Guardrail languages                       | **3**  | en / es / pt, `src/checks/lexicon.ts:18`             |
 | Verb roles per language                   | **6**  | `weaken`, `expose`, `place`, `ship`, `emit`, `allow` |
 

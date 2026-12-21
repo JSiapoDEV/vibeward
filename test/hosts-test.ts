@@ -17,7 +17,7 @@ import { remember, summaryText, takeSeen, type Seen } from '../src/guard/session
 import { parseConfig } from '../src/core/config.js';
 import { mergeHookSettings } from '../src/init/run.js';
 import { detectHost } from '../src/guard/hosts.js';
-import { HOSTS, findHost } from '../src/init/capabilities.js';
+import { HOSTS, findHost } from '../src/guard/capabilities.js';
 import { hookFile, isSharedSettings } from '../src/init/hooks.js';
 import type { GuardLevel, Moment } from '../src/guard/verdict.js';
 

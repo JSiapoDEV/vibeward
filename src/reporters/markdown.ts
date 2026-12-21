@@ -12,7 +12,7 @@ import { basename, resolve } from 'node:path';
 import { REPORT } from './strings.js';
 import type { RlsResult } from '../checks/supabase.js';
 import type { StackFingerprint } from '../checks/web.js';
-import { WEB_CHECKS } from '../checks/web.js';
+import { WEB_CHECKS } from '../core/web-checks.js';
 
 const SEV_ORDER: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 

@@ -1,8 +1,7 @@
-import { readFileSync, writeSync } from 'node:fs';
+import { writeSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { buildReport } from './markdown.js';
 import { toSarif } from './sarif.js';
-import { analyzeSupabaseExport } from '../checks/supabase.js';
 import type { RlsResult } from '../checks/supabase.js';
 import type { StackFingerprint } from '../checks/web.js';
 import type { Finding, SuppressedFinding } from '../core/types.js';
@@ -113,18 +112,6 @@ function writeAllSync(text: string): void {
       if ((err as NodeJS.ErrnoException).code === 'EAGAIN') continue;
       throw err;
     }
-  }
-}
-
-/** Reads a --supabase JSON export and folds its findings in. */
-export function loadSupabaseExport(file: string): Finding[] {
-  try {
-    return analyzeSupabaseExport(JSON.parse(readFileSync(file, 'utf8')));
-  } catch (err) {
-    log(
-      `${C.yellow}⚠ Could not read --supabase ${file}: ${err instanceof Error ? err.message : String(err)}${C.reset}`,
-    );
-    return [];
   }
 }
 

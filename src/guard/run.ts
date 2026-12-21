@@ -9,7 +9,7 @@
 import { loadConfig } from '../core/config.js';
 import { readStdin } from '../core/terminal.js';
 import { stalenessNotice } from '../core/version.js';
-import { findHost, type Host, type HostId } from '../init/capabilities.js';
+import { findHost, type Host, type HostId } from './capabilities.js';
 import { ADAPTERS, detectHost, type Incoming } from './hosts.js';
 import {
   scanCommandMoment,

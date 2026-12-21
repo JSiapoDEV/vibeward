@@ -14,7 +14,7 @@
 // Consumed by BOTH `init` (what to write, and what to tell the user it cannot do) and `guard`
 // (how to phrase the answer). One table, so the two can never drift.
 
-import type { Moment } from '../guard/verdict.js';
+import type { Moment } from './verdict.js';
 
 export type HostId =
   'claude-code' | 'codex' | 'cursor' | 'copilot' | 'gemini' | 'windsurf' | 'opencode';

@@ -12,12 +12,12 @@ import { scanBackendFile } from '../checks/backend.js';
 import { ENV_TEMPLATE, isEnvFile, realEnvValues } from '../checks/env-file.js';
 import { checkUploadValidation } from '../checks/uploads.js';
 import { analyzeMigrations } from '../checks/migrations.js';
-import { finish, loadSupabaseExport } from '../reporters/output.js';
+import { finish } from '../reporters/output.js';
+import { loadSupabaseExport } from './supabase-export.js';
 import { C, log } from '../core/terminal.js';
 import { AREA, ledger } from '../core/coverage.js';
 import { coverage } from '../core/i18n.js';
-import { VERSION } from '../core/version.js';
-import { isOlder } from '../init/binary.js';
+import { VERSION, isOlder } from '../core/version.js';
 import { HISTORY_MAX_COMMITS, onlyDeleted, scanHistory } from './history.js';
 import {
   buildPending,

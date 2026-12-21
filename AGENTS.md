@@ -81,7 +81,7 @@ owns or is authorized to audit.**
 ```bash
 npm install
 npm run dev -- <url>     # run from source via tsx
-npm test                 # six suites, 1,247 assertions
+npm test                 # every suite, in order; each prints its own total
 npm run lint             # eslint
 npm run typecheck        # tsc --noEmit, source and tests
 npm run format:check     # prettier
@@ -94,16 +94,28 @@ checks that `npm run build:plugin` still produces what the hooks expect to run.
 
 ### Layout
 
-| Path            | What lives there                                                              |
-| --------------- | ----------------------------------------------------------------------------- |
-| `src/checks/`   | Every rule. One file per family — secrets, supabase, firebase, headers, migrations, web, intent, injection |
-| `src/scanners/` | The two entry points: `url.ts` (black-box) and `folder.ts` (white-box)         |
-| `src/guard/`    | The editor hook — verdicts, per-host payload parsing, the moments it fires at  |
-| `src/reporters/`| Markdown, the JSON payload, SARIF, and the report strings in both languages    |
-| `src/core/`     | Types, args, config, i18n, the coverage ledger                                 |
-| `src/init/`     | The installer: which hosts exist, what each can enforce, and every template    |
-| `src/http/`     | Fetch, crawl, bundle discovery                                                 |
-| `test/`         | Six suites. `contract-test.ts` asserts the promises the README makes           |
+| Path             | What lives there                                                                       |
+| ---------------- | -------------------------------------------------------------------------------------- |
+| `src/cli.ts`     | Reads the command and hands it to one of the three below                               |
+| `src/scanners/`  | The two scans: `url.ts` (black-box) and `folder.ts` (white-box), plus git history       |
+| `src/guard/`     | The editor hook: what each host can enforce, its payloads, the moments, the verdict    |
+| `src/init/`      | The installer: targets, templates, hook files and the pinned binary it writes          |
+| `src/reporters/` | Markdown, the JSON payload, SARIF, the CI summary, and where report files go           |
+| `src/checks/`    | Every rule, one file per family. Most are pure: text, HTML or SQL in, findings out    |
+| `src/http/`      | Fetch, crawl, bundle discovery                                                         |
+| `src/core/`      | What every layer shares: types, the web-check catalogue, args, config, i18n, coverage  |
+| `test/`          | The suites. `contract-test.ts` asserts the promises the README makes                   |
+
+Dependencies point one way, and `test/architecture-test.ts` fails on any import that points
+back up or closes a cycle:
+
+```
+cli.ts ─▶ scanners/ · guard/ · init/ ─▶ reporters/ ─▶ checks/ ─▶ http/ ─▶ core/
+```
+
+The three commands do not import each other, except `init`, which installs the guard. A check
+never knows which command called it, a reporter presents results and never runs a check, and
+`core/` knows nothing about the rest.
 
 ### Rules to work inside
 

@@ -14,7 +14,7 @@ import { runUrlScan } from './scanners/url.js';
 import { runFolderScan } from './scanners/folder.js';
 import { runGuard } from './guard/run.js';
 import { isGuardLevel } from './guard/verdict.js';
-import { findHost } from './init/capabilities.js';
+import { findHost } from './guard/capabilities.js';
 import { SUPABASE_AUDIT_SQL } from './checks/supabase.js';
 
 function usage(): void {

@@ -47,3 +47,19 @@ export function stalenessNotice(now: Date = new Date()): string | null {
   // re-running `init`, which rewrites the pin in place.
   return `This vibeward is ${age} old (v${VERSION}, released ${RELEASED}). The guard's rules only cover phrasings that existed then — update with \`npx vibeward@latest init\`.`;
 }
+
+/** `x.y.z` as a comparable tuple, or null for anything that is not a plain release version. */
+function semver(raw: string): [number, number, number] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(raw);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** True when release `a` comes before release `b`. Anything that is not `x.y.z` is never older. */
+export function isOlder(a: string, b: string): boolean {
+  const [x, y] = [semver(a), semver(b)];
+  if (!x || !y) return false; // a prerelease or a tag: not ours to reason about
+  for (let i = 0; i < 3; i++) {
+    if (x[i]! !== y[i]!) return x[i]! < y[i]!;
+  }
+  return false;
+}

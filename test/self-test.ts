@@ -40,8 +40,8 @@ import {
   analyzeRobots,
   checkWeb,
   webChecksNotEvaluated,
-  WEB_CHECKS,
 } from '../src/checks/web.js';
+import { WEB_CHECKS } from '../src/core/web-checks.js';
 import { checkPlainHttp, followPlainHttp } from '../src/checks/transport.js';
 import { checkUploadValidation, hasFileInput } from '../src/checks/uploads.js';
 import { scanCommandMoment, scanWriteMoment } from '../src/guard/moments.js';
@@ -95,7 +95,7 @@ import {
 } from '../src/init/binary.js';
 import { hookFile } from '../src/init/hooks.js';
 import { mergeHookSettings } from '../src/init/run.js';
-import { HOSTS } from '../src/init/capabilities.js';
+import { HOSTS } from '../src/guard/capabilities.js';
 import type { Moment } from '../src/guard/verdict.js';
 
 const ALL_MOMENTS: Moment[] = ['prompt', 'action', 'content'];

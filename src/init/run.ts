@@ -26,7 +26,7 @@ import { C, confirm, log } from '../core/terminal.js';
 import { stalenessNotice } from '../core/version.js';
 import { resolveGuard, upgradeGuardCommand, vendorGuard } from './binary.js';
 import { guardHandlers } from './hooks.js';
-import { findHost } from './capabilities.js';
+import { findHost } from '../guard/capabilities.js';
 import { ignoreOwnFolder } from '../reporters/files.js';
 import type { RenderContext } from './templates.js';
 import { MARK, MARKER_END, MARKER_START } from './templates.js';

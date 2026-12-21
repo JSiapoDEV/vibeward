@@ -6,7 +6,7 @@
 // vs "exit 2 and write to stderr" are three different products of three different teams, and
 // printing the wrong one is indistinguishable, from the user's side, from having no hook.
 
-import type { HostId } from '../init/capabilities.js';
+import type { HostId } from './capabilities.js';
 import type { Moment, Verdict } from './verdict.js';
 import { humanNote, modelNote } from './verdict.js';
 

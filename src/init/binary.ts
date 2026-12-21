@@ -15,7 +15,7 @@ import { copyFileSync, mkdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { VERSION } from '../core/version.js';
+import { VERSION, isOlder } from '../core/version.js';
 
 /**
  * The npx cache directory. A `vibeward` found in there belongs to the `npx vibeward@latest
@@ -145,21 +145,6 @@ export function vendorGuard(home: string): GuardResolution | null {
   if (probe.status !== 0 || probe.stdout.trim() !== VERSION) return null;
 
   return { command: `node "${target}" guard`, binary: target, timeout: 10 };
-}
-
-/** `x.y.z` as a comparable tuple, or null for anything that is not a plain release version. */
-function semver(raw: string): [number, number, number] | null {
-  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(raw);
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
-}
-
-export function isOlder(a: string, b: string): boolean {
-  const [x, y] = [semver(a), semver(b)];
-  if (!x || !y) return false; // a prerelease or a tag: not ours to reason about
-  for (let i = 0; i < 3; i++) {
-    if (x[i]! !== y[i]!) return x[i]! < y[i]!;
-  }
-  return false;
 }
 
 /**
