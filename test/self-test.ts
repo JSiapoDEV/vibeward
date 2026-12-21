@@ -89,7 +89,7 @@ import {
   vendorPath,
 } from '../src/init/binary.js';
 import { hookFile } from '../src/init/hooks.js';
-import { mergeHookSettings } from '../src/init/run.js';
+import { mergeHookSettings } from '../src/init/merge.js';
 import { HOSTS } from '../src/guard/capabilities.js';
 import type { Moment } from '../src/guard/verdict.js';
 
