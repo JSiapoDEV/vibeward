@@ -78,6 +78,60 @@ function rowSegments(
   return segments;
 }
 
+/** Where the picker is: the row under the cursor, and the rows ticked in a multi-select. */
+interface Picker {
+  choices: Choice[];
+  multi: boolean;
+  cursor: number;
+  checked: Set<number>;
+}
+
+/** A key either ends the prompt — with the picked rows, or null for cancel — or changes it. */
+type KeyOutcome = { done: number[] | null } | 'repaint' | 'ignored';
+
+function pressKey(p: Picker, str: string | undefined, key: Key | undefined): KeyOutcome {
+  const name = key?.name;
+  if ((key?.ctrl && name === 'c') || name === 'escape') return { done: null };
+
+  if (name === 'up' || name === 'k') p.cursor = step(p.cursor, -1, p.choices);
+  else if (name === 'down' || name === 'j') p.cursor = step(p.cursor, 1, p.choices);
+  else if (name === 'return' || name === 'enter') {
+    return { done: p.multi ? [...p.checked].sort((a, b) => a - b) : [p.cursor] };
+  } else if (p.multi && (name === 'space' || str === ' ')) {
+    if (p.checked.has(p.cursor)) p.checked.delete(p.cursor);
+    else p.checked.add(p.cursor);
+  } else if (p.multi && name === 'a' && !key?.ctrl && !key?.meta) {
+    const selectable = p.choices.map((c, i) => (c.disabled ? -1 : i)).filter((i) => i >= 0);
+    const allOn = selectable.every((i) => p.checked.has(i));
+    p.checked.clear();
+    if (!allOn) for (const i of selectable) p.checked.add(i);
+  } else return 'ignored';
+  return 'repaint';
+}
+
+/** The block on screen: the question, one row per choice, and the keys. */
+function pickerLines(p: Picker, title: string, pad: number, width: number): string[] {
+  const help = p.multi
+    ? '↑/↓ move · space toggle · a all · enter confirm · esc cancel'
+    : '↑/↓ move · enter confirm · esc cancel';
+  return [
+    renderRow(
+      [
+        [C.cyan, '? '],
+        [C.bold, title],
+      ],
+      width,
+    ),
+    ...p.choices.map((c, i) =>
+      renderRow(
+        rowSegments(c, { cursor: i === p.cursor, checked: p.checked.has(i), multi: p.multi, pad }),
+        width,
+      ),
+    ),
+    renderRow([[C.dim, `  ${help}`]], width),
+  ];
+}
+
 /**
  * The shared driver. Resolves the picked indices, or null when the user cancels;
  * cancelling never kills the process — the caller decides what that means.
@@ -96,33 +150,21 @@ async function prompt(title: string, choices: Choice[], multi: boolean): Promise
 
   let cursor = choices.findIndex((c) => !c.disabled && c.selected);
   if (cursor < 0) cursor = choices.findIndex((c) => !c.disabled);
-  const checked = new Set<number>(
-    multi ? choices.map((c, i) => (c.selected && !c.disabled ? i : -1)).filter((i) => i >= 0) : [],
-  );
-
-  const help = multi
-    ? '↑/↓ move · space toggle · a all · enter confirm · esc cancel'
-    : '↑/↓ move · enter confirm · esc cancel';
+  const picker: Picker = {
+    choices,
+    multi,
+    cursor,
+    checked: new Set<number>(
+      multi
+        ? choices.map((c, i) => (c.selected && !c.disabled ? i : -1)).filter((i) => i >= 0)
+        : [],
+    ),
+  };
 
   let painted = 0;
   const paint = (): void => {
     const width = Math.max(20, (process.stdout.columns || 80) - 1);
-    const lines = [
-      renderRow(
-        [
-          [C.cyan, '? '],
-          [C.bold, title],
-        ],
-        width,
-      ),
-      ...choices.map((c, i) =>
-        renderRow(
-          rowSegments(c, { cursor: i === cursor, checked: checked.has(i), multi, pad }),
-          width,
-        ),
-      ),
-      renderRow([[C.dim, `  ${help}`]], width),
-    ];
+    const lines = pickerLines(picker, title, pad, width);
     // Rewind over the previous block and wipe it, so the screen never scrolls.
     if (painted > 0) write(`\x1b[${painted}A${CLEAR_BELOW}`);
     write(`${lines.join('\n')}\n`);
@@ -136,28 +178,11 @@ async function prompt(title: string, choices: Choice[], multi: boolean): Promise
 
   try {
     const picked = await new Promise<number[] | null>((resolve) => {
-      const onKey = (str: string | undefined, key: Key | undefined): void => {
-        const name = key?.name;
-        if ((key?.ctrl && name === 'c') || name === 'escape') return resolve(null);
-
-        if (name === 'up' || name === 'k') cursor = step(cursor, -1, choices);
-        else if (name === 'down' || name === 'j') cursor = step(cursor, 1, choices);
-        else if (name === 'return' || name === 'enter') {
-          if (multi) return resolve([...checked].sort((a, b) => a - b));
-          return resolve([cursor]);
-        } else if (multi && (name === 'space' || str === ' ')) {
-          if (checked.has(cursor)) checked.delete(cursor);
-          else checked.add(cursor);
-        } else if (multi && name === 'a' && !key?.ctrl && !key?.meta) {
-          const selectable = choices.map((c, i) => (c.disabled ? -1 : i)).filter((i) => i >= 0);
-          const allOn = selectable.every((i) => checked.has(i));
-          checked.clear();
-          if (!allOn) for (const i of selectable) checked.add(i);
-        } else return;
-
-        paint();
-      };
-      stdin.on('keypress', onKey);
+      stdin.on('keypress', (str: string | undefined, key: Key | undefined) => {
+        const outcome = pressKey(picker, str, key);
+        if (outcome === 'repaint') paint();
+        else if (outcome !== 'ignored') resolve(outcome.done);
+      });
       paint();
     });
 
