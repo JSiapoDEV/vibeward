@@ -681,6 +681,69 @@ export async function runInit(opts: InitOptions): Promise<never> {
   const stale = stalenessNotice();
   if (stale) log(`${C.yellow}⚠${C.reset} ${C.dim}${stale}${C.reset}\n`);
 
+  const choice = await chooseInstall(opts, cwd, home);
+  const { scope, chosen, moments } = choice;
+  const ctx = renderContext(choice, cwd);
+  warnIfGuardRunsTwice(choice);
+
+  const rows = chosen.flatMap((target) =>
+    target.files(scope, cwd, home, ctx).map((file) => buildRow(target, file, ctx)),
+  );
+  printPlan(rows, scope, cwd, home);
+
+  // A skip only means "installed" when the file is already ours and current; a file we refused
+  // to touch is not installed, and saying otherwise would be the whole point of this command,
+  // missed.
+  const installed = rows.filter((r) => r.content !== null || r.detail === UP_TO_DATE);
+  const pending = rows.filter((r) => r.content !== null);
+  if (pending.length === 0) {
+    log(
+      installed.length === rows.length
+        ? `\n${C.green}Everything is already in place.${C.reset}\n`
+        : `\n${C.yellow}Nothing to write — see the reasons above.${C.reset}\n`,
+    );
+    process.exit(0);
+  }
+  if (pending.some((r) => r.action === 'merge')) {
+    log(
+      `\n${C.dim}Existing files are merged, never overwritten. One git already has committed is not copied — git keeps the original; anything else is copied to .vibeward/backups/ first.${C.reset}`,
+    );
+  }
+
+  if (!opts.yes && isInteractive()) {
+    const ok = await confirm(`\n${C.bold}Write ${pending.length} file(s)?${C.reset} [y/N] `);
+    if (!ok) cancelled();
+  }
+
+  log('');
+  for (const r of pending) writeRow(r, cwd, home);
+
+  // The Claude Code project hooks are personal now: keep git from offering the file, and take
+  // the ones an earlier version wrote out of the shared settings, so they do not run twice.
+  if (scope === 'project' && installed.some((r) => r.target.id === 'claude-code')) {
+    keepClaudeHooksLocal(cwd, home);
+  }
+
+  explainInstalled(installed, moments);
+
+  log(
+    `\n  ${C.dim}Try it:${C.reset} ${C.cyan}npx vibeward@latest https://your-site.com --passive --yes${C.reset}\n`,
+  );
+
+  process.exit(0);
+}
+
+/** What the person chose to install: from the flags, or asked for what the flags left out. */
+interface InstallChoice {
+  scope: Scope;
+  chosen: Target[];
+  moments: Moment[];
+  level: GuardLevel | undefined;
+  /** At least one target runs the guard, at one moment or more. */
+  guarded: boolean;
+}
+
+async function chooseInstall(opts: InitOptions, cwd: string, home: string): Promise<InstallChoice> {
   const needsScope = !opts.scope;
   const needsTargets = !opts.all && (opts.targets?.length ?? 0) === 0;
   if ((needsScope || needsTargets) && !isInteractive()) usage();
@@ -720,6 +783,12 @@ export async function runInit(opts: InitOptions): Promise<never> {
     level = picked;
   }
 
+  return { scope, chosen, moments, level, guarded };
+}
+
+/** How the templates write the guard: which command, which moments, which level. */
+function renderContext(choice: InstallChoice, cwd: string): RenderContext {
+  const { scope, chosen, moments, level, guarded } = choice;
   const personal = chosen
     .filter((t) => t.guardable === true)
     .every((t) => findHost(t.id)?.hooks?.personal === true);
@@ -733,12 +802,17 @@ export async function runInit(opts: InitOptions): Promise<never> {
     // `guard.level` in its vibeward.json is then not overruled by a flag nobody chose.
     if (level !== DEFAULT_GUARD_LEVEL) ctx.guardCommand = `${ctx.guardCommand} --level ${level}`;
   }
+  return ctx;
+}
 
-  // Copilot CLI reads a repository's `.claude/settings.json` as well as its own manifest, so
-  // installing both in one project registers the guard twice there — two processes and two
-  // identical notes per tool call. Harmless but wasteful, and confusing enough to be worth a
-  // line. Not resolved automatically: which one to drop depends on whether they also use
-  // Claude Code in this repo, and that is theirs to decide.
+/**
+ * Copilot CLI reads a repository's `.claude/settings.json` as well as its own manifest, so
+ * installing both in one project registers the guard twice there — two processes and two
+ * identical notes per tool call. Harmless but wasteful, and confusing enough to be worth a
+ * line. Not resolved automatically: which one to drop depends on whether they also use Claude
+ * Code in this repo, and that is theirs to decide.
+ */
+function warnIfGuardRunsTwice({ scope, chosen, moments }: InstallChoice): void {
   const picked = new Set(chosen.map((t) => t.id));
   if (scope === 'project' && picked.has('claude-code') && picked.has('copilot') && moments.length) {
     log(
@@ -748,12 +822,10 @@ export async function runInit(opts: InitOptions): Promise<never> {
       `${C.dim}  runs twice per tool call there. Harmless, but drop one of the two if it bothers you.${C.reset}`,
     );
   }
+}
 
-  const rows: PlanRow[] = [];
-  for (const target of chosen) {
-    for (const file of target.files(scope, cwd, home, ctx)) rows.push(buildRow(target, file, ctx));
-  }
-
+/** Every file this run would touch, with what it would do to each. */
+function printPlan(rows: PlanRow[], scope: Scope, cwd: string, home: string): void {
   log(`\n${C.bold}Plan${C.reset} ${C.dim}(${MARK}, ${scope} scope)${C.reset}`);
   const width = Math.max(...rows.map((r) => display(r.path, cwd, home).length));
   for (const r of rows) {
@@ -761,56 +833,35 @@ export async function runInit(opts: InitOptions): Promise<never> {
     const shown = display(r.path, cwd, home).padEnd(width);
     log(`  ${color}${r.action.padEnd(6)}${C.reset} ${shown}  ${C.dim}${r.detail}${C.reset}`);
   }
+}
 
-  // A skip only means "installed" when the file is already ours and current; a file we refused
-  // to touch is not installed, and saying otherwise would be the whole point of this command,
-  // missed.
-  const installed = rows.filter((r) => r.content !== null || r.detail === UP_TO_DATE);
-  const pending = rows.filter((r) => r.content !== null);
-  if (pending.length === 0) {
+/**
+ * The project hooks of Claude Code live in `.claude/settings.local.json`: kept out of git, and
+ * taken out of the shared `settings.json`, where an earlier version wrote them.
+ */
+function keepClaudeHooksLocal(cwd: string, home: string): void {
+  const local = join('.claude', 'settings.local.json');
+  if (existsSync(join(cwd, local)) && excludeLocally(cwd, local)) {
     log(
-      installed.length === rows.length
-        ? `\n${C.green}Everything is already in place.${C.reset}\n`
-        : `\n${C.yellow}Nothing to write — see the reasons above.${C.reset}\n`,
-    );
-    process.exit(0);
-  }
-  if (pending.some((r) => r.action === 'merge')) {
-    log(
-      `\n${C.dim}Existing files are merged, never overwritten. One git already has committed is not copied — git keeps the original; anything else is copied to .vibeward/backups/ first.${C.reset}`,
+      `  ${C.green}✓${C.reset} ${local} ${C.dim}added to .git/info/exclude (local, not committed)${C.reset}`,
     );
   }
-
-  if (!opts.yes && isInteractive()) {
-    const ok = await confirm(`\n${C.bold}Write ${pending.length} file(s)?${C.reset} [y/N] `);
-    if (!ok) cancelled();
+  const shared = join(cwd, '.claude', 'settings.json');
+  const cleaned = existsSync(shared) ? removeOurHooks(readFileSync(shared, 'utf8')) : null;
+  if (cleaned !== null) {
+    const backup = backupOnce(shared, cwd, home);
+    writeFileSync(shared, cleaned, 'utf8');
+    log(
+      `  ${C.green}✓${C.reset} moved the guard out of .claude/settings.json${backup ? ` ${C.dim}(backup: ${display(backup, cwd, home)})${C.reset}` : ''}`,
+    );
   }
+}
 
-  log('');
-  for (const r of pending) writeRow(r, cwd, home);
-
-  // The Claude Code project hooks are personal now: keep git from offering the file, and take
-  // the ones an earlier version wrote out of the shared settings, so they do not run twice.
-  if (scope === 'project' && installed.some((r) => r.target.id === 'claude-code')) {
-    const local = join('.claude', 'settings.local.json');
-    if (existsSync(join(cwd, local)) && excludeLocally(cwd, local)) {
-      log(
-        `  ${C.green}✓${C.reset} ${local} ${C.dim}added to .git/info/exclude (local, not committed)${C.reset}`,
-      );
-    }
-    const shared = join(cwd, '.claude', 'settings.json');
-    const cleaned = existsSync(shared) ? removeOurHooks(readFileSync(shared, 'utf8')) : null;
-    if (cleaned !== null) {
-      const backup = backupOnce(shared, cwd, home);
-      writeFileSync(shared, cleaned, 'utf8');
-      log(
-        `  ${C.green}✓${C.reset} moved the guard out of .claude/settings.json${backup ? ` ${C.dim}(backup: ${display(backup, cwd, home)})${C.reset}` : ''}`,
-      );
-    }
-  }
-
-  // What it does, and what it does not. The second half is the part a user cannot find out
-  // any other way, and the part that decides whether they over-trust this.
+/**
+ * What it does, and what it does not. The second half is the part a user cannot find out any
+ * other way, and the part that decides whether they over-trust this.
+ */
+function explainInstalled(installed: PlanRow[], moments: Moment[]): void {
   log(`\n${C.bold}What you now have${C.reset}`);
   const seen = new Set<string>();
   for (const r of installed) {
@@ -821,10 +872,4 @@ export async function runInit(opts: InitOptions): Promise<never> {
     log(`  ${C.cyan}${r.target.label}${C.reset}`);
     for (const line of lines) log(`    ${C.dim}${line}${C.reset}`);
   }
-
-  log(
-    `\n  ${C.dim}Try it:${C.reset} ${C.cyan}npx vibeward@latest https://your-site.com --passive --yes${C.reset}\n`,
-  );
-
-  process.exit(0);
 }
