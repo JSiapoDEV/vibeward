@@ -74,9 +74,11 @@ owns or is authorized to audit.**
 
 ## Contributing to this repo
 
-- Node ≥ 20 (`.nvmrc`), TypeScript, ESM. **No runtime dependencies** — that is a contract, not
-  an accident, so a PR that adds one needs to argue for it.
-- No lockfile is committed (there is nothing to lock), so use `npm install`, not `npm ci`.
+- Node ≥ 20 for users (`engines`); development and CI use the version in `.nvmrc`. TypeScript,
+  ESM. **No runtime dependencies** — that is a contract, not an accident, so a PR that adds one
+  needs to argue for it.
+- No lockfile is committed: there are no runtime dependencies for a user to lock, and the dev
+  tools float within their ranges. Use `npm install`, not `npm ci`.
 
 ```bash
 npm install

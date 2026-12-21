@@ -678,6 +678,7 @@ npm run dev -- https://example.com --yes   # run from source (tsx)
 npm test                                    # synthetic checks, touches nothing external
 npm run build                               # compile to dist/
 npm run lint && npm run format:check        # ESLint + Prettier
+npm run typecheck                           # tsc on the source and the tests
 ```
 
 ```

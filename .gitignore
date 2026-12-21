@@ -1,18 +1,19 @@
-# Dependencias (no hay por ahora, pero por si acaso)
+# Dependencies (dev tools only: vibeward ships with none)
 node_modules/
 package-lock.json
 
-# Informes generados al escanear apps reales — NO subir (pueden contener datos de clientes)
+# Reports an older vibeward wrote beside the code. Never commit them: they say where an app is
+# exposed. Current versions write to .vibeward/, which ignores itself.
 informe-*.md
 informe-*.json
 !informe-ejemplo.md
 
-# Entorno y secretos
+# Environment and secrets
 .env
 .env.*
 *.local
 
-# Sistema
+# System
 .DS_Store
 Thumbs.db
 *.log
@@ -30,5 +31,5 @@ bin/
 # `npx skills add JSiapoDEV/vibeward` reads the default branch. CI fails when the committed
 # copies differ from what the templates generate.
 
-# Notas de trabajo, solo locales. No forman parte del proyecto publicado.
+# Local working notes, not part of the published project.
 plan/
