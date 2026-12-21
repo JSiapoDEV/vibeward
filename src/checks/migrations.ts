@@ -469,6 +469,19 @@ interface ViewDecl {
 }
 
 function analyzeViews(files: SqlFile[], flagAll: boolean): Finding[] {
+  const { views, invoker } = collectViews(files);
+  const findings: Finding[] = [];
+  for (const v of views.values()) {
+    if (invoker.has(v.name)) continue;
+    // `auth.users` exists only in Supabase, so this one needs no other evidence of the stack.
+    if (v.readsAuthUsers) findings.push(viewExposesAuthUsers(v));
+    else if (flagAll) findings.push(viewBypassesRls(v));
+  }
+  return findings;
+}
+
+/** The public views the migrations leave behind, and which of them run as the caller. */
+function collectViews(files: SqlFile[]): { views: Map<string, ViewDecl>; invoker: Set<string> } {
   const views = new Map<string, ViewDecl>();
   const invoker = new Set<string>();
   for (const { path, content } of files) {
@@ -503,59 +516,54 @@ function analyzeViews(files: SqlFile[], flagAll: boolean): Finding[] {
       if (invokerOn(m[3]!)) invoker.add(bareName(m[2]) ?? '');
     }
   }
+  return { views, invoker };
+}
 
-  const findings: Finding[] = [];
-  for (const v of views.values()) {
-    if (invoker.has(v.name)) continue;
-    if (v.readsAuthUsers) {
-      // `auth.users` exists only in Supabase, so this one needs no other evidence of the stack.
-      findings.push({
-        id: `view_exposes_auth_users_${v.name}`,
-        es: {
-          label: `La vista \`${v.name}\` publica \`auth.users\` en la API`,
-          exploit:
-            'La vista se ejecuta con los derechos de quien la creó, que sí puede leer `auth.users`, y PostgREST la sirve como una tabla más del esquema expuesto. La clave anon del navegador lee a través de ella las cuentas de todos los usuarios.',
-          impact:
-            'Correos, teléfonos y metadatos de inicio de sesión de cada cuenta quedan legibles para cualquier visitante.',
-          why: 'No expongas `auth.users`. Guarda lo que la app necesita mostrar en una tabla propia (por ejemplo `profiles`) con RLS, o crea la vista `with (security_invoker = true)` fuera del esquema `public`.',
-        },
-        label: `View \`${v.name}\` exposes \`auth.users\` through the API`,
-        severity: 'critical',
-        check: 6,
-        cwe: 'CWE-200',
-        source: `${v.path}:${v.line}`,
-        evidence: v.evidence,
-        exploit:
-          'The view runs with the rights of whoever created it, who can read `auth.users`, and PostgREST serves it like any other table in the exposed schema. The anon key from the browser reads every user account through it.',
-        impact:
-          'Every account’s email, phone and sign-in metadata becomes readable by any visitor.',
-        why: 'Do not expose `auth.users`. Keep what the app needs to show in a table of its own (such as `profiles`) with RLS, or create the view `with (security_invoker = true)` outside the `public` schema.',
-        references: [`${LINTER}0002_auth_users_exposed`],
-      });
-      continue;
-    }
-    if (!flagAll) continue;
-    findings.push({
-      id: `view_bypasses_rls_${v.name}`,
-      es: {
-        label: `La vista \`${v.name}\` lee sus tablas con los derechos de su dueño y se salta RLS`,
-        exploit:
-          'Una vista del esquema expuesto se ejecuta con los derechos de quien la creó salvo que se cree `with (security_invoker = true)`. PostgREST la sirve como una tabla, así que la clave anon lee a través de ella las filas que RLS habría ocultado en las tablas de origen.',
-        why: 'Crea la vista con `security_invoker = true` (Postgres 15+) para que aplique el RLS de quien consulta, o sácala del esquema expuesto.',
-      },
-      label: `View \`${v.name}\` reads its tables with its owner’s rights, skipping RLS`,
-      severity: 'high',
-      check: 6,
-      cwe: 'CWE-863',
-      source: `${v.path}:${v.line}`,
-      evidence: v.evidence,
+function viewExposesAuthUsers(v: ViewDecl): Finding {
+  return {
+    id: `view_exposes_auth_users_${v.name}`,
+    es: {
+      label: `La vista \`${v.name}\` publica \`auth.users\` en la API`,
       exploit:
-        'A view in the exposed schema runs with the rights of whoever created it unless it is created `with (security_invoker = true)`. PostgREST serves it like a table, so the anon key reads through it the rows that RLS would have hidden in the underlying tables.',
-      why: 'Create the view with `security_invoker = true` (Postgres 15+) so it applies the RLS of whoever queries it, or move it out of the exposed schema.',
-      references: [`${LINTER}0010_security_definer_view`],
-    });
-  }
-  return findings;
+        'La vista se ejecuta con los derechos de quien la creó, que sí puede leer `auth.users`, y PostgREST la sirve como una tabla más del esquema expuesto. La clave anon del navegador lee a través de ella las cuentas de todos los usuarios.',
+      impact:
+        'Correos, teléfonos y metadatos de inicio de sesión de cada cuenta quedan legibles para cualquier visitante.',
+      why: 'No expongas `auth.users`. Guarda lo que la app necesita mostrar en una tabla propia (por ejemplo `profiles`) con RLS, o crea la vista `with (security_invoker = true)` fuera del esquema `public`.',
+    },
+    label: `View \`${v.name}\` exposes \`auth.users\` through the API`,
+    severity: 'critical',
+    check: 6,
+    cwe: 'CWE-200',
+    source: `${v.path}:${v.line}`,
+    evidence: v.evidence,
+    exploit:
+      'The view runs with the rights of whoever created it, who can read `auth.users`, and PostgREST serves it like any other table in the exposed schema. The anon key from the browser reads every user account through it.',
+    impact: 'Every account’s email, phone and sign-in metadata becomes readable by any visitor.',
+    why: 'Do not expose `auth.users`. Keep what the app needs to show in a table of its own (such as `profiles`) with RLS, or create the view `with (security_invoker = true)` outside the `public` schema.',
+    references: [`${LINTER}0002_auth_users_exposed`],
+  };
+}
+
+function viewBypassesRls(v: ViewDecl): Finding {
+  return {
+    id: `view_bypasses_rls_${v.name}`,
+    es: {
+      label: `La vista \`${v.name}\` lee sus tablas con los derechos de su dueño y se salta RLS`,
+      exploit:
+        'Una vista del esquema expuesto se ejecuta con los derechos de quien la creó salvo que se cree `with (security_invoker = true)`. PostgREST la sirve como una tabla, así que la clave anon lee a través de ella las filas que RLS habría ocultado en las tablas de origen.',
+      why: 'Crea la vista con `security_invoker = true` (Postgres 15+) para que aplique el RLS de quien consulta, o sácala del esquema expuesto.',
+    },
+    label: `View \`${v.name}\` reads its tables with its owner’s rights, skipping RLS`,
+    severity: 'high',
+    check: 6,
+    cwe: 'CWE-863',
+    source: `${v.path}:${v.line}`,
+    evidence: v.evidence,
+    exploit:
+      'A view in the exposed schema runs with the rights of whoever created it unless it is created `with (security_invoker = true)`. PostgREST serves it like a table, so the anon key reads through it the rows that RLS would have hidden in the underlying tables.',
+    why: 'Create the view with `security_invoker = true` (Postgres 15+) so it applies the RLS of whoever queries it, or move it out of the exposed schema.',
+    references: [`${LINTER}0010_security_definer_view`],
+  };
 }
 
 /** True when the migration set uses the RLS model at all (so a table missing it is a real gap). */
@@ -699,7 +707,147 @@ function enclosingBlock(text: string, index: number): string {
   return text.slice(index, statementEnd(text, index));
 }
 
-/** Every migration replayed in order. */
+/** One statement found in a file, and what it does to the state when its turn comes. */
+interface ReplayEvent {
+  index: number;
+  apply: (state: MigrationState, spot: Spot) => void;
+}
+
+type Apply = (state: MigrationState, m: RegExpExecArray, spot: Spot, text: string) => void;
+
+/** Every match of `re` in `text` becomes an event that runs `apply`. */
+function on(re: RegExp, apply: Apply): (text: string) => ReplayEvent[] {
+  return (text) => {
+    const events: ReplayEvent[] = [];
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      const found = m;
+      events.push({ index: found.index, apply: (state, spot) => apply(state, found, spot, text) });
+    }
+    return events;
+  };
+}
+
+const createTable: Apply = (state, m, spot) => {
+  if (!isPublic(m[1]) || /\b(?:temp|temporary)\b/i.test(m[0])) return;
+  const name = m[2]!.toLowerCase();
+  if (!state.tables.has(name)) state.tables.set(name, spot);
+};
+
+const dropTable: Apply = (state, m) => {
+  for (const item of m[1]!.split(',')) {
+    const q = new RegExp(`^\\s*${QNAME}`).exec(item.replace(/\b(?:cascade|restrict)\b/gi, ''));
+    if (!q || !isPublic(q[1])) continue;
+    const name = q[2]!.toLowerCase();
+    state.tables.delete(name);
+    state.rls.delete(name);
+    state.drops.delete(`public.${name}`);
+    for (const key of [...state.policies.keys()]) {
+      if (key.startsWith(`public.${name}/`)) state.policies.delete(key);
+    }
+  }
+};
+
+const switchRls: Apply = (state, m, spot) => {
+  if (!isPublic(m[1])) return;
+  state.rls.set(m[2]!.toLowerCase(), { on: m[3]!.toLowerCase() === 'enable', spot });
+};
+
+/** RLS enabled inside a loop over a list of tables, or over every table. */
+const enableRlsInLoop: Apply = (state, m, spot, text) => {
+  const names = loopNames(enclosingBlock(text, m.index));
+  for (const name of names === 'all' ? [...state.tables.keys()] : names) {
+    state.rls.set(name, { on: true, spot });
+  }
+};
+
+const createPolicy: Apply = (state, m, spot) => {
+  const key = policyKey(tableKey(m[2], m[3]!), bareName(m[1]) ?? '');
+  state.policies.set(key, spot);
+  state.gone.delete(key);
+};
+
+const dropPolicy: Apply = (state, m, spot) => {
+  const table = tableKey(m[2], m[3]!);
+  const key = policyKey(table, m[1]!.replace(/^["'`]|["'`]$/g, ''));
+  state.policies.delete(key);
+  state.gone.add(key);
+  state.drops.set(table, spot);
+};
+
+const renamePolicy: Apply = (state, m) => {
+  const table = tableKey(m[2], m[3]!);
+  const from = policyKey(table, bareName(m[1]) ?? '');
+  const spot = state.policies.get(from);
+  if (!spot) return;
+  state.policies.delete(from);
+  state.policies.set(policyKey(table, bareName(m[4]) ?? ''), spot);
+};
+
+/** CREATE FUNCTION, read with the function parser rather than a single expression. */
+function createdFunctions(text: string, content: string): ReplayEvent[] {
+  return parseFunctions(content).map((fn) => ({
+    index: fn.index,
+    apply: (state, spot) => {
+      // Point at the `SECURITY DEFINER` itself when there is one: that is the line to change.
+      const own = /\bsecurity\s+definer\b/i.exec(text.slice(fn.index, fn.end));
+      const where = own
+        ? { ...spot, line: lineAt(content, fn.index + own.index), evidence: 'SECURITY DEFINER' }
+        : spot;
+      state.functions.set(fnKey(fn.schema, fn.name), {
+        definer: fn.securityDefiner,
+        spot: where,
+        body: { path: spot.path, index: fn.index },
+      });
+    },
+  }));
+}
+
+const dropFunction: Apply = (state, m) => {
+  state.functions.delete(fnKey(bareName(m[1]), bareName(m[2]) ?? ''));
+};
+
+const alterFunction: Apply = (state, m, spot) => {
+  const key = fnKey(bareName(m[1]), bareName(m[2]) ?? '');
+  const body = state.functions.get(key)?.body;
+  state.functions.set(key, { definer: m[3]!.toLowerCase() === 'definer', spot, body });
+};
+
+const grant: Apply = (state, m, spot) => {
+  const table = m[2]!.toLowerCase();
+  const role = m[3]!.toLowerCase();
+  const privileges = m[1]!.replace(/\s+/g, ' ').trim();
+  state.grants.set(`${table}/${role}`, { privileges, table: m[2]!, role, spot });
+};
+
+const revoke: Apply = (state, m) => {
+  state.grants.delete(`${m[1]!.toLowerCase()}/${m[2]!.toLowerCase()}`);
+};
+
+/**
+ * What reads the statements of a file. Events at the same position keep this order, so it is
+ * part of the behaviour, not a matter of taste.
+ */
+const READERS: ((text: string, content: string) => ReplayEvent[])[] = [
+  on(CREATE_TABLE_Q, createTable),
+  on(DROP_TABLE_Q, dropTable),
+  on(RLS_SWITCH, switchRls),
+  on(RLS_LOOP, enableRlsInLoop),
+  on(CREATE_POLICY_Q, createPolicy),
+  on(DROP_POLICY_Q, dropPolicy),
+  on(RENAME_POLICY_Q, renamePolicy),
+  createdFunctions,
+  on(DROP_FUNCTION_Q, dropFunction),
+  on(ALTER_FUNCTION_Q, alterFunction),
+  on(GRANT_Q, grant),
+  on(REVOKE_Q, revoke),
+];
+
+/**
+ * Every migration replayed in order: files by path, statements by position. What is left is
+ * the database the migrations produce, which is what the rules judge.
+ */
 export function migrationState(files: SqlFile[]): MigrationState {
   const state: MigrationState = {
     tables: new Map(),
@@ -713,103 +861,11 @@ export function migrationState(files: SqlFile[]): MigrationState {
   const ordered = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   for (const { path, content } of ordered) {
     const text = blankComments(content);
-    const events: { index: number; apply: (spot: Spot) => void }[] = [];
-    const at = (re: RegExp, apply: (m: RegExpExecArray, spot: Spot) => void) => {
-      re.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(text)) !== null) {
-        const found = m;
-        events.push({ index: found.index, apply: (spot) => apply(found, spot) });
-      }
-    };
-
-    at(CREATE_TABLE_Q, (m, spot) => {
-      if (!isPublic(m[1]) || /\b(?:temp|temporary)\b/i.test(m[0])) return;
-      const name = m[2]!.toLowerCase();
-      if (!state.tables.has(name)) state.tables.set(name, spot);
-    });
-    at(DROP_TABLE_Q, (m) => {
-      for (const item of m[1]!.split(',')) {
-        const q = new RegExp(`^\\s*${QNAME}`).exec(item.replace(/\b(?:cascade|restrict)\b/gi, ''));
-        if (!q || !isPublic(q[1])) continue;
-        const name = q[2]!.toLowerCase();
-        state.tables.delete(name);
-        state.rls.delete(name);
-        state.drops.delete(`public.${name}`);
-        for (const key of [...state.policies.keys()]) {
-          if (key.startsWith(`public.${name}/`)) state.policies.delete(key);
-        }
-      }
-    });
-    at(RLS_SWITCH, (m, spot) => {
-      if (!isPublic(m[1])) return;
-      state.rls.set(m[2]!.toLowerCase(), { on: m[3]!.toLowerCase() === 'enable', spot });
-    });
-    at(RLS_LOOP, (m, spot) => {
-      const names = loopNames(enclosingBlock(text, m.index));
-      for (const name of names === 'all' ? [...state.tables.keys()] : names) {
-        state.rls.set(name, { on: true, spot });
-      }
-    });
-    at(CREATE_POLICY_Q, (m, spot) => {
-      const key = policyKey(tableKey(m[2], m[3]!), bareName(m[1]) ?? '');
-      state.policies.set(key, spot);
-      state.gone.delete(key);
-    });
-    at(DROP_POLICY_Q, (m, spot) => {
-      const table = tableKey(m[2], m[3]!);
-      const key = policyKey(table, m[1]!.replace(/^["'`]|["'`]$/g, ''));
-      state.policies.delete(key);
-      state.gone.add(key);
-      state.drops.set(table, spot);
-    });
-    at(RENAME_POLICY_Q, (m) => {
-      const table = tableKey(m[2], m[3]!);
-      const from = policyKey(table, bareName(m[1]) ?? '');
-      const spot = state.policies.get(from);
-      if (!spot) return;
-      state.policies.delete(from);
-      state.policies.set(policyKey(table, bareName(m[4]) ?? ''), spot);
-    });
-    for (const fn of parseFunctions(content)) {
-      events.push({
-        index: fn.index,
-        apply: (spot) => {
-          // Point at the `SECURITY DEFINER` itself when there is one: that is the line to change.
-          const own = /\bsecurity\s+definer\b/i.exec(text.slice(fn.index, fn.end));
-          const where = own
-            ? { ...spot, line: lineAt(content, fn.index + own.index), evidence: 'SECURITY DEFINER' }
-            : spot;
-          state.functions.set(fnKey(fn.schema, fn.name), {
-            definer: fn.securityDefiner,
-            spot: where,
-            body: { path: spot.path, index: fn.index },
-          });
-        },
-      });
-    }
-    at(DROP_FUNCTION_Q, (m) => {
-      state.functions.delete(fnKey(bareName(m[1]), bareName(m[2]) ?? ''));
-    });
-    at(ALTER_FUNCTION_Q, (m, spot) => {
-      const key = fnKey(bareName(m[1]), bareName(m[2]) ?? '');
-      const body = state.functions.get(key)?.body;
-      state.functions.set(key, { definer: m[3]!.toLowerCase() === 'definer', spot, body });
-    });
-    at(GRANT_Q, (m, spot) => {
-      const table = m[2]!.toLowerCase();
-      const role = m[3]!.toLowerCase();
-      const privileges = m[1]!.replace(/\s+/g, ' ').trim();
-      state.grants.set(`${table}/${role}`, { privileges, table: m[2]!, role, spot });
-    });
-    at(REVOKE_Q, (m) => {
-      state.grants.delete(`${m[1]!.toLowerCase()}/${m[2]!.toLowerCase()}`);
-    });
-
+    const events = READERS.flatMap((read) => read(text, content));
     events.sort((a, b) => a.index - b.index);
     for (const e of events) {
       const end = statementEnd(text, e.index);
-      e.apply({
+      e.apply(state, {
         path,
         index: e.index,
         line: lineAt(content, e.index),
