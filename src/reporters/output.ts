@@ -146,7 +146,7 @@ export function finish(
     finding: localize(s.finding, lang),
   }));
 
-  const { markdown, counts, webCounts, verdict, webCoverage } = buildReport({
+  const report = buildReport({
     target,
     dateISO,
     findings: localized,
@@ -165,22 +165,108 @@ export function finish(
     folder: opts.folder === true,
   });
   const pending = extras.pending ?? [];
-
-  const rows = (
-    entries: CoverageEntry[],
-    status: CoverageEntry['status'],
-  ): { id: string; detail: string }[] =>
-    entries
-      .filter((e) => e.status === status)
-      .map((e) => ({ id: e.id, detail: coverageText(e.detail, lang) }));
-
-  const group = (entries: CoverageEntry[]) => ({
-    checked: rows(entries, 'checked'),
-    notEvaluated: rows(entries, 'not_evaluated'),
-    notApplicable: rows(entries, 'not_applicable'),
+  const payload = buildPayload({
+    target,
+    dateISO,
+    lang,
+    report,
+    fingerprint,
+    localized,
+    suppressed,
+    scanned,
+    rls,
+    pending,
+    extras,
   });
 
-  const payload = {
+  if (opts.summary) {
+    writeReportFile(
+      opts.summary,
+      ciSummary({
+        target,
+        dateISO,
+        lang,
+        verdict: report.verdict,
+        findings: localized,
+        pending,
+        publicRepo: opts.publicSummary === true,
+      }),
+    );
+  }
+  const run: FinishedRun = {
+    target,
+    lang,
+    opts,
+    report,
+    payload,
+    localized,
+    fingerprint,
+    scanned,
+    suppressedCount: suppressed.length,
+    // Every file this run wrote, checked once at the end against git.
+    written: [opts.summary, opts.sarif].filter((p): p is string => Boolean(p)),
+  };
+  if (opts.stdout) {
+    writeForAgent(run);
+  } else {
+    printSummary(run, writeReportFiles(run));
+  }
+  process.exit(report.counts.critical > 0 ? 2 : 0);
+}
+
+type Report = ReturnType<typeof buildReport>;
+
+/** A scan whose report is built, as the writers and the terminal summary need it. */
+interface FinishedRun {
+  target: string;
+  lang: Lang;
+  opts: FinishOptions;
+  report: Report;
+  payload: object;
+  localized: Finding[];
+  fingerprint: StackFingerprint | null;
+  scanned: CoverageEntry[];
+  suppressedCount: number;
+  written: string[];
+}
+
+/** The coverage rows of one status, in the report's language. */
+function coverageRows(
+  entries: CoverageEntry[],
+  status: CoverageEntry['status'],
+  lang: Lang,
+): { id: string; detail: string }[] {
+  return entries
+    .filter((e) => e.status === status)
+    .map((e) => ({ id: e.id, detail: coverageText(e.detail, lang) }));
+}
+
+function coverageGroups(entries: CoverageEntry[], lang: Lang) {
+  return {
+    checked: coverageRows(entries, 'checked', lang),
+    notEvaluated: coverageRows(entries, 'not_evaluated', lang),
+    notApplicable: coverageRows(entries, 'not_applicable', lang),
+  };
+}
+
+/** The `--json` / `--stdout` payload. Its shape is versioned by SCHEMA_VERSION. */
+function buildPayload(input: {
+  target: string;
+  dateISO: string;
+  lang: Lang;
+  report: Report;
+  fingerprint: StackFingerprint | null;
+  localized: Finding[];
+  suppressed: SuppressedFinding[];
+  scanned: CoverageEntry[];
+  rls: RlsResult | null;
+  pending: PendingItem[];
+  extras: FinishExtras;
+}) {
+  const { target, dateISO, lang, report, fingerprint, localized, suppressed } = input;
+  const { scanned, rls, pending, extras } = input;
+  const { verdict, counts, webCounts, webCoverage } = report;
+  return {
     schemaVersion: SCHEMA_VERSION,
     tool: 'vibeward',
     version: VERSION,
@@ -218,9 +304,9 @@ export function finish(
       // that is always false is a flag nobody reads. It is a statement about the security
       // verdict's coverage, which is the only verdict this payload gates anything on.
       complete: isComplete(scanned),
-      ...group(scanned),
+      ...coverageGroups(scanned, lang),
       /** The website pass, per check, on its own scale — it never moves `complete`. */
-      webChecks: group(webCoverage),
+      webChecks: coverageGroups(webCoverage, lang),
     },
     rls,
     /** Fixed tasks for whoever reads this next: review, the builder's scan, unchecked areas. */
@@ -245,41 +331,30 @@ export function finish(
         }
       : null,
   };
+}
 
-  if (opts.summary) {
-    writeReportFile(
-      opts.summary,
-      ciSummary({
-        target,
-        dateISO,
-        lang,
-        verdict,
-        findings: localized,
-        pending,
-        publicRepo: opts.publicSummary === true,
-      }),
-    );
+/**
+ * Machine mode: stdout carries the payload and nothing else. Report files are only written
+ * when explicitly asked for, so an agent's working tree stays clean.
+ */
+function writeForAgent(run: FinishedRun): void {
+  const { payload, report, localized, opts, written } = run;
+  writeAllSync(`${JSON.stringify(payload, null, 2)}\n`);
+  if (opts.out) {
+    writeReportFile(opts.out, report.markdown);
+    written.push(opts.out);
   }
-  // Every file this run wrote, checked once at the end against git.
-  const written = [opts.summary, opts.sarif].filter((p): p is string => Boolean(p));
+  if (opts.sarif) writeReportFile(opts.sarif, toSarif(localized, VERSION));
+  // stderr: stdout carries the payload and nothing else.
+  const warning = unignoredWarning(unignoredInRepo(written));
+  if (warning) process.stderr.write(`${warning}\n`);
+}
 
-  // Machine mode: stdout carries the payload and nothing else. Report files are only
-  // written when explicitly asked for, so an agent's working tree stays clean.
-  if (opts.stdout) {
-    writeAllSync(`${JSON.stringify(payload, null, 2)}\n`);
-    if (opts.out) {
-      writeReportFile(opts.out, markdown);
-      written.push(opts.out);
-    }
-    if (opts.sarif) writeReportFile(opts.sarif, toSarif(localized, VERSION));
-    // stderr: stdout carries the payload and nothing else.
-    const warning = unignoredWarning(unignoredInRepo(written));
-    if (warning) process.stderr.write(`${warning}\n`);
-    process.exit(counts.critical > 0 ? 2 : 0);
-  }
-
+/** The markdown report, plus JSON and SARIF when asked for. Returns where the report went. */
+function writeReportFiles(run: FinishedRun): string {
+  const { target, lang, payload, report, localized, opts, written } = run;
   const outPath = opts.out ?? defaultReportPath(`${REPORT_STEM[lang]}-${reportName(target)}.md`);
-  writeReportFile(outPath, markdown);
+  writeReportFile(outPath, report.markdown);
   written.push(outPath);
   if (opts.json) {
     const jsonPath = `${outPath.replace(/\.md$/, '')}.json`;
@@ -287,7 +362,13 @@ export function finish(
     written.push(jsonPath);
   }
   if (opts.sarif) writeReportFile(opts.sarif, toSarif(localized, VERSION));
+  return outPath;
+}
 
+/** The summary a person reads in the terminal: counts, verdict, gaps and where the files are. */
+function printSummary(run: FinishedRun, outPath: string): void {
+  const { counts, webCounts, verdict } = run.report;
+  const { suppressedCount, fingerprint, scanned, opts, written } = run;
   log(`\n${C.bold}── Summary ──${C.reset}`);
   const line = (c: string, label: string, n: number): void => {
     if (n > 0) log(`  ${c}${label}: ${n}${C.reset}`);
@@ -303,8 +384,8 @@ export function finish(
   if (webTotal > 0) {
     log(`  ${C.cyan}🌐 Website quality: ${webTotal}${C.reset} ${C.dim}(does not gate)${C.reset}`);
   }
-  if (extras.suppressed?.length) {
-    log(`  ${C.yellow}⊘ Suppressed by config: ${extras.suppressed.length}${C.reset}`);
+  if (suppressedCount > 0) {
+    log(`  ${C.yellow}⊘ Suppressed by config: ${suppressedCount}${C.reset}`);
   }
   if (fingerprint) {
     const { score, total } = fingerprint;
@@ -334,6 +415,4 @@ export function finish(
   log(
     `\n${C.dim}vibeward.ai${C.reset}  ${C.yellow}★${C.reset} ${C.dim}found this useful? star it:${C.reset} ${C.cyan}https://github.com/JSiapoDEV/vibeward${C.reset}\n`,
   );
-
-  process.exit(counts.critical > 0 ? 2 : 0);
 }
