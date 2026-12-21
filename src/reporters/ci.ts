@@ -12,7 +12,7 @@
 // prints a finding's evidence, on any repository: evidence is where a secret would be quoted.
 
 import { VERSION } from '../core/version.js';
-import { builderPrompt, moreText, shownFiles, type PendingItem } from '../core/pending.js';
+import { builderPrompt, moreText, shownFiles, type PendingItem } from './pending.js';
 import { coverageText, type Lang } from '../core/i18n.js';
 import { isWeb, type Finding, type Severity } from '../core/types.js';
 

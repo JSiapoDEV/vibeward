@@ -21,13 +21,13 @@ import type { CoverageLedger } from '../core/coverage.js';
 import { coverage } from '../core/i18n.js';
 import { VERSION, isOlder } from '../core/version.js';
 import { HISTORY_MAX_COMMITS, onlyDeleted, scanHistory } from './history.js';
+import { buildPending } from '../reporters/pending.js';
 import {
-  buildPending,
   builderFromFile,
   collectSignals,
   emptySignals,
   type ReviewSignals,
-} from '../core/pending.js';
+} from '../checks/review-signals.js';
 import type { CoverageEntry } from '../core/coverage.js';
 import type { Args } from '../core/args.js';
 import type { Finding } from '../core/types.js';

@@ -100,7 +100,7 @@ checks that `npm run build:plugin` still produces what the hooks expect to run.
 | `src/scanners/`  | The two scans: `url.ts` (black-box) and `folder.ts` (white-box), plus git history              |
 | `src/guard/`     | The editor hook: what each host can enforce, its payloads, the moments, the verdict            |
 | `src/init/`      | The installer: targets, templates, hook files and the pinned binary it writes                  |
-| `src/reporters/` | Markdown, the JSON payload, SARIF, the CI summary, and where report files go                   |
+| `src/reporters/` | Markdown, the JSON payload, SARIF, the CI summary, the pending items, and the report files     |
 | `src/checks/`    | Every rule, one file per family. Most are pure: text, HTML or SQL in, findings out             |
 | `src/http/`      | Fetch, crawl, bundle discovery                                                                 |
 | `src/core/`      | What every layer shares: types, the web-check catalogue, args, config, i18n, coverage          |

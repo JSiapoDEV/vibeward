@@ -1,4 +1,4 @@
-import { pendingMarkdown, type PendingItem } from '../core/pending.js';
+import { pendingMarkdown, type PendingItem } from './pending.js';
 import type { TrustCenter } from '../checks/trust.js';
 import { SECRET_IDS } from '../checks/secrets.js';
 import type { ReportStrings } from './strings.js';

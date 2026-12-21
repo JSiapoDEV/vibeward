@@ -11,7 +11,8 @@
 //
 // Everything before phase 4 is what a visitor's browser already does.
 
-import { buildPending, builderFromHost } from '../core/pending.js';
+import { buildPending } from '../reporters/pending.js';
+import { builderFromHost } from '../checks/review-signals.js';
 import { fetchText } from '../http/client.js';
 import type { FetchResult } from '../http/client.js';
 import { discoverScripts, discoverChunksFromBundle } from '../http/discovery.js';

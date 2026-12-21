@@ -8,15 +8,13 @@ import { toSarif } from '../src/reporters/sarif.js';
 import { checkWeb } from '../src/checks/web.js';
 import { fingerprintStack, parsePage } from '../src/checks/page.js';
 import { scanFolder } from '../src/scanners/folder.js';
+import { buildPending, builderPrompt, pendingMarkdown } from '../src/reporters/pending.js';
 import {
-  buildPending,
   builderFromFile,
   builderFromHost,
-  builderPrompt,
   collectSignals,
   emptySignals,
-  pendingMarkdown,
-} from '../src/core/pending.js';
+} from '../src/checks/review-signals.js';
 import { ciSummary } from '../src/reporters/ci.js';
 import { groupRepeated } from '../src/core/group.js';
 import { coverage, localize, localizeFingerprint } from '../src/core/i18n.js';

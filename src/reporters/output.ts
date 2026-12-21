@@ -9,7 +9,7 @@ import { localize, localizeFingerprint, coverageText } from '../core/i18n.js';
 import type { CoverageLine, Lang } from '../core/i18n.js';
 import { isComplete } from '../core/coverage.js';
 import { groupRepeated } from '../core/group.js';
-import { builderPrompt, type PendingItem } from '../core/pending.js';
+import { builderPrompt, type PendingItem } from './pending.js';
 import { ciSummary } from './ci.js';
 import { defaultReportPath, unignoredInRepo, unignoredWarning, writeReportFile } from './files.js';
 import type { TrustCenterView } from './markdown.js';

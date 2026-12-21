@@ -686,7 +686,7 @@ src/
   scanners/          the scans: url (black-box), folder (white-box), history (deleted keys in git)
   guard/             the editor hook: verdicts, each host's payloads, the moments, what each can enforce
   init/              the `init` command: targets, templates, hook files, merging into existing files
-  reporters/         markdown report, JSON payload, SARIF, CI summary, where report files go
+  reporters/         markdown report, JSON payload, SARIF, CI summary, pending items, report files
   checks/            detection logic, one file per family:
     secrets.ts         secret patterns (URL + source)
     env-file.ts        .env files, judged by what they hold rather than their name
@@ -708,6 +708,7 @@ src/
     intent.ts          guardrail intent rules (declared as verb + target, compiled per language)
     injection.ts       prompt injection in content the agent reads
     lexicon.ts         verb tables and shared targets — add a language here, nowhere else
+    review-signals.ts  code worth a person's review (HTML sinks, routes, MCP tools), and the builder
   http/              fetch client, script/bundle discovery, same-host site crawl
   core/              types, config, the web-check catalogue, i18n, coverage, terminal, prompts
 test/                one suite per area (*-test.ts), run in turn by test/run.ts;

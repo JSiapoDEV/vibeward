@@ -5,7 +5,7 @@ import { scanText, scanSource } from '../src/checks/secrets.js';
 import { buildReport } from '../src/reporters/markdown.js';
 import { checkExportFormulaInjection } from '../src/checks/backend.js';
 import { scanFolder } from '../src/scanners/folder.js';
-import { collectSignals, emptySignals } from '../src/core/pending.js';
+import { collectSignals, emptySignals } from '../src/checks/review-signals.js';
 import { asLocalOnly, mergeRepeatedSecrets } from '../src/checks/secrets.js';
 import { gitView } from '../src/scanners/folder.js';
 import { realEnvValues } from '../src/checks/env-file.js';

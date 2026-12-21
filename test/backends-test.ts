@@ -16,7 +16,7 @@ import {
   firebaseStorageFinding,
   firebaseTarget,
 } from '../src/checks/firebase.js';
-import { buildPending } from '../src/core/pending.js';
+import { buildPending } from '../src/reporters/pending.js';
 import { assert, done } from './harness.js';
 
 console.log('\n1. Supabase export analysis (paste-this JSON)');
