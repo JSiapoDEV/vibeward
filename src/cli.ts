@@ -33,7 +33,7 @@ function usage(): void {
   );
   log(`${C.dim}      --no-web:  skip the website quality / AI-visibility checks${C.reset}`);
   log(
-    `${C.dim}      --config:  a vibeward.json (default: beside the target, then the cwd)${C.reset}`,
+    `${C.dim}      --config:  a vibeward.json (default: the one in the working directory)${C.reset}`,
   );
   log(
     `${C.dim}      --lang:    report language, en (default) or es — the CLI stays English${C.reset}`,

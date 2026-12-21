@@ -132,10 +132,9 @@ export async function runUrlScan(rawTarget: string, args: Args): Promise<number>
 
   // 3. The website.
   const loaded = args.noWeb ? null : loadConfig(args.config);
-  if (loaded?.path) {
-    log(`${C.gray}▸ Using ${loaded.path}${C.reset}`);
-    for (const w of loaded.warnings) log(`${C.yellow}  ⚠ vibeward.json: ${w}${C.reset}`);
-  }
+  if (loaded?.path) log(`${C.gray}▸ Using ${loaded.path}${C.reset}`);
+  // Also when no file was read: a --config that names a missing file is said, not swallowed.
+  for (const w of loaded?.warnings ?? []) log(`${C.yellow}  ⚠ vibeward.json: ${w}${C.reset}`);
   const website = args.noWeb ? skipWebsite(scan) : await checkWebsite(scan, loaded?.config ?? {});
 
   // 4. The backends. Active probes access the app's backend (row reads, writes,

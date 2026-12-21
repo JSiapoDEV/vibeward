@@ -21,7 +21,7 @@ import {
 } from '../src/init/templates.js';
 import { localize, coverage } from '../src/core/i18n.js';
 import { buildReport, webCheckCoverage } from '../src/reporters/markdown.js';
-import { folderCoverage } from '../src/scanners/folder.js';
+import { folderCoverage, scanFolder } from '../src/scanners/folder.js';
 import { checkUploadValidation } from '../src/checks/uploads.js';
 import { AREA, isComplete } from '../src/core/coverage.js';
 import type { CoverageEntry } from '../src/core/coverage.js';
@@ -76,7 +76,33 @@ function everyFinding(): Finding[] {
       ),
     ].filter((f): f is Finding => f !== null),
     ...analyzeSupabaseExport({ tables: [] } as never),
+    ...folderBuiltFindings(),
   ];
+}
+
+/**
+ * The findings the folder scan builds itself rather than takes from a check: a committed env
+ * file with real values and one with placeholders, a report left in the tree, an old guard pin.
+ */
+function folderBuiltFindings(): Finding[] {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-built-'));
+  try {
+    writeFileSync(join(dir, '.env'), 'API_KEY=\n');
+    mkdirSync(join(dir, 'deploy'));
+    writeFileSync(
+      join(dir, 'deploy', '.env.production'),
+      `SECRET_KEY=${'Zq7pX9vR2kL4mN8w'.repeat(2)}\n`,
+    );
+    writeFileSync(join(dir, 'vibeward-report-old.md'), '_Generated with vibeward v0.6.0_\n');
+    mkdirSync(join(dir, '.claude'));
+    writeFileSync(
+      join(dir, '.claude', 'settings.json'),
+      '{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"npx vibeward@0.1.0 guard"}]}]}}',
+    );
+    return scanFolder(dir, null).findings;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log('\nContract — vibeward reports, it does not repair\n');

@@ -425,6 +425,15 @@ function committedEnvFile(
         'Anyone with access to the repository, or to a build that ships this file, reads every value in it.',
       why: 'Rotate those values, move them to the host environment, and git-ignore the file. A sample should hold placeholders only (replace-me, your-key-here).',
       references: ['https://cwe.mitre.org/data/definitions/540.html'],
+      es: {
+        label: inGit
+          ? `El archivo de entorno '${rel}' no está ignorado por git y tiene valores que parecen reales`
+          : `El archivo de entorno '${rel}' está en el código y tiene valores que parecen reales`,
+        evidence: `Valores que parecen reales: ${real.join(', ')}`,
+        exploit:
+          'Cualquiera con acceso al repositorio, o a un build que incluya este archivo, lee todos sus valores.',
+        why: 'Rota esos valores, pásalos a las variables de entorno del hosting e ignora el archivo en git. Una muestra solo debe tener marcadores (replace-me, your-key-here).',
+      },
     };
   }
   if (isEnv) {
@@ -444,6 +453,15 @@ function committedEnvFile(
         'Nothing is exposed now. The next real value written into this file will be committed with it.',
       why: 'Git-ignore it, or rename it as a sample (.env.example) so nobody fills it in place.',
       references: ['https://cwe.mitre.org/data/definitions/540.html'],
+      es: {
+        label: inGit
+          ? `El archivo de entorno '${rel}' no está ignorado por git (todavía sin valores reales)`
+          : `El archivo de entorno '${rel}' está en el código (todavía sin valores reales)`,
+        evidence: 'Todas las variables con nombre de secreto están vacías o son marcadores',
+        exploit:
+          'Hoy no se expone nada. El próximo valor real que se escriba en este archivo se subirá con él.',
+        why: 'Ignóralo en git, o renómbralo como muestra (.env.example) para que nadie lo rellene en su sitio.',
+      },
     };
   }
   // A sample with only placeholders is what a sample is for: nothing to report.

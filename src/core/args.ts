@@ -18,7 +18,7 @@ export interface Args {
   writeTest?: boolean;
   /** Skip the website quality/AI-visibility checks (they run by default). */
   noWeb?: boolean;
-  /** Path to a `vibeward.json`. Defaults to the one beside the target, then the cwd. */
+  /** Path to a `vibeward.json`. Defaults to the one in the working directory. */
   config?: string;
   json?: boolean;
   /**

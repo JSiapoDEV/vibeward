@@ -597,7 +597,7 @@ npm i -D playwright && npx playwright install chromium
 | `--passive` | URL mode: read only public assets (bundles, headers, pages) — no data probing |
 | `--write-test` | URL mode: opt-in, non-mutating check for unauthenticated writes |
 | `--no-web` | URL mode: skip the website quality / AI-visibility checks |
-| `--config <file>` | Path to a `vibeward.json` (default: beside the target, then the cwd) |
+| `--config <file>` | URL mode: path to a `vibeward.json` (default: the one in the working directory) |
 | `--supabase <file.json>` | Fold in a Supabase audit export (from `supabase-sql`) |
 | `--supabase-url <url>` / `--anon-key <key>` | URL mode: Supabase config if not auto-detected |
 | `--no-rls` | URL mode: skip the Row-Level Security probe |
