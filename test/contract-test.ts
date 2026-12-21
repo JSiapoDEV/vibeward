@@ -33,15 +33,12 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { REPORT_DIR, unignoredInRepo, writeReportFile } from '../src/reporters/files.js';
 import { assert, done } from './harness.js';
-
-function fakeJwt(role: string): string {
-  const b64 = (o: unknown): string => Buffer.from(JSON.stringify(o)).toString('base64url');
-  return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ role, iss: 'supabase', ref: 'x'.repeat(20) })}.${'s'.repeat(43)}`;
-}
+import { fakeJwt, gitAt } from './fixtures.js';
 
 /** Every detector, pointed at input that makes it fire, so the sweep sees real findings. */
 function everyFinding(): Finding[] {
-  const emptyFiles: SiteFiles = {
+  // Every site file missing, and a robots.txt that shuts out an AI crawler.
+  const aiBlockedFiles: SiteFiles = {
     robotsTxt: 'User-agent: GPTBot\nDisallow: /',
     sitemapXml: null,
     llmsTxt: null,
@@ -57,7 +54,7 @@ function everyFinding(): Finding[] {
           'https://x.test/',
         ),
       ],
-      files: emptyFiles,
+      files: aiBlockedFiles,
       brokenAssets: [{ url: 'https://x.test/a.png', status: 404, from: 'https://x.test/' }],
       jsBytes: 2_000_000,
       consoleErrors: [{ type: 'error', text: 'boom' }] as never,
@@ -573,10 +570,7 @@ console.log('\nA report never waits in git to be committed');
 
 console.log('\ninit in a real repository — personal hooks, backups out of the tree');
 {
-  const git = (cwd: string, ...args: string[]) =>
-    spawnSync('git', ['-C', cwd, '-c', 'user.email=t@t.test', '-c', 'user.name=t', ...args], {
-      encoding: 'utf8',
-    });
+  const git = gitAt;
   const repo = mkdtempSync(join(tmpdir(), 'vw-init-'));
   const home = mkdtempSync(join(tmpdir(), 'vw-home-'));
   if (git(repo, 'init', '-q').status === 0) {

@@ -17,6 +17,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { assert, done } from './harness.js';
+import { gitAt } from './fixtures.js';
 
 console.log('\n1. A folder scan of a real repository — what git sees, and what each key is');
 {
@@ -89,10 +90,7 @@ console.log('\n1. A folder scan of a real repository — what git sees, and what
 
   // A real repository: what git ignores is not read, except a .env, which is judged as local.
   const repo = mkdtempSync(join(tmpdir(), 'vw-repo-'));
-  const git = (...a: string[]) =>
-    spawnSync('git', ['-C', repo, '-c', 'user.email=t@t.test', '-c', 'user.name=t', ...a], {
-      encoding: 'utf8',
-    });
+  const git = (...a: string[]) => gitAt(repo, ...a);
   if (git('init', '-q').status === 0) {
     mkdirSync(join(repo, 'src'), { recursive: true });
     mkdirSync(join(repo, 'vendor-sdk', 'example'), { recursive: true });
@@ -260,10 +258,7 @@ console.log('\n2. --history — a deleted key is still in the commit that added 
 
   // A real repository: a key deleted on main, one on an unmerged branch, one still present.
   const repo = mkdtempSync(join(tmpdir(), 'vw-hist-'));
-  const git = (cwd: string, ...a: string[]) =>
-    spawnSync('git', ['-C', cwd, '-c', 'user.email=t@t.test', '-c', 'user.name=t', ...a], {
-      encoding: 'utf8',
-    });
+  const git = gitAt;
   if (git(repo, 'init', '-q', '-b', 'main').status === 0) {
     mkdirSync(join(repo, 'src'));
     writeFileSync(join(repo, 'src', 'pay.ts'), `const k = "${openai}";\n`);
@@ -415,10 +410,7 @@ console.log(
   // An ignored .env: local for a server secret, public for a browser-prefixed one.
   const openai = ['sk-', 'proj-', 'F4ke'.repeat(10)].join('');
   const repo = mkdtempSync(join(tmpdir(), 'vw-vite-'));
-  const git = (...a: string[]) =>
-    spawnSync('git', ['-C', repo, '-c', 'user.email=t@t.test', '-c', 'user.name=t', ...a], {
-      encoding: 'utf8',
-    });
+  const git = (...a: string[]) => gitAt(repo, ...a);
   if (git('init', '-q').status === 0) {
     writeFileSync(join(repo, '.gitignore'), '.env\n');
     writeFileSync(

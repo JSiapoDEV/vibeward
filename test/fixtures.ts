@@ -1,5 +1,6 @@
 // Test data more than one suite builds on: tokens, pages and site files. Synthetic, all of it.
 
+import { spawnSync } from 'node:child_process';
 import type { CoverageEntry } from '../src/core/coverage.js';
 import { coverage } from '../src/core/i18n.js';
 import type { Finding } from '../src/core/types.js';
@@ -63,3 +64,10 @@ export const emptyFiles: SiteFiles = {
 };
 
 export const ids = (fs: Finding[]): string[] => fs.map((f) => f.id);
+
+/** git in `cwd`, with an identity of its own so a commit works on a machine that has none. */
+export function gitAt(cwd: string, ...args: string[]) {
+  return spawnSync('git', ['-C', cwd, '-c', 'user.email=t@t.test', '-c', 'user.name=t', ...args], {
+    encoding: 'utf8',
+  });
+}
