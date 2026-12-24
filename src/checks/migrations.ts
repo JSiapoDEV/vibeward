@@ -15,6 +15,22 @@ import {
   type SqlFunction,
 } from './sql-text.js';
 
+/**
+ * SQL that never runs against the project's database, so what it would do is not what the
+ * database is:
+ * - Bolt moves a migration the user rejected to `.bolt/supabase_discarded_migrations/`.
+ * - `supabase/tests/` holds pgTAP tests, run by `supabase test db` against the local database
+ *   it starts. A test switches RLS off or runs dynamic SQL to set up the case it checks.
+ */
+export function neverApplied(path: string): boolean {
+  const p = path.replace(/\\/g, '/');
+  if (/(?:^|\/)\.bolt\/supabase_discarded_migrations\//.test(p)) return true;
+  // The project's `supabase/` folder is the last one in the path. The guard is handed absolute
+  // paths, and a folder further up may happen to be called `supabase/tests` too.
+  const last = [...p.matchAll(/(?:^|\/)supabase\//g)].pop();
+  return last !== undefined && p.slice(last.index + last[0].length).startsWith('tests/');
+}
+
 export interface SqlFile {
   path: string;
   content: string;
@@ -731,6 +747,9 @@ function on(re: RegExp, apply: Apply): (text: string) => ReplayEvent[] {
 
 const createTable: Apply = (state, m, spot) => {
   if (!isPublic(m[1]) || /\b(?:temp|temporary)\b/i.test(m[0])) return;
+  // `'CREATE TABLE AS'` is a command tag, listed in an event trigger's `WHEN TAG IN (…)`. AS is
+  // a reserved word: no table is called that without quotes.
+  if (/[\s.]as["'`]?$/i.test(m[0])) return;
   const name = m[2]!.toLowerCase();
   if (!state.tables.has(name)) state.tables.set(name, spot);
 };

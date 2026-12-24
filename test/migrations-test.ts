@@ -459,6 +459,48 @@ console.log('\n5. Migrations are judged by what they leave behind');
   rmSync(dir, { recursive: true, force: true });
 }
 {
+  // `supabase test db` runs supabase/tests/ against the local database it starts. A pgTAP test
+  // switches RLS off to set up the case it checks; the project never sees it.
+  const dir = mkdtempSync(join(tmpdir(), 'vibeward-pgtap-'));
+  const off = 'CREATE TABLE notes (id uuid);\nALTER TABLE notes DISABLE ROW LEVEL SECURITY;';
+  const open = 'CREATE POLICY "anyone" ON notes FOR UPDATE TO anon USING (true);';
+  for (const sub of ['supabase/tests', 'docs']) mkdirSync(join(dir, sub), { recursive: true });
+  writeFileSync(join(dir, 'supabase', 'tests', 'notes_rls.test.sql'), `BEGIN;\n${off}\nROLLBACK;`);
+  // A setup script kept in docs/ is often what someone ran in the SQL editor: still read.
+  writeFileSync(join(dir, 'docs', 'setup.sql'), open);
+  const read = scanFolder(dir, null).migrations.map((m) => m.path.split(/[\\/]/).join('/'));
+  assert(
+    !read.some((p) => p.startsWith('supabase/tests/')),
+    'a pgTAP test in supabase/tests is not read as the schema',
+  );
+  assert(read.includes('docs/setup.sql'), 'SQL kept in docs/ is still read');
+  const trigger = `CREATE EVENT TRIGGER lock_new_tables ON ddl_command_end
+    WHEN TAG IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
+    EXECUTE FUNCTION public.lock_new_table();`;
+  assert(
+    !analyzeMigrations([{ path: 'supabase/migrations/1.sql', content: trigger }], {
+      supabaseContext: true,
+    }).some((f) => f.id.startsWith('rls_disabled')),
+    "an event trigger's 'CREATE TABLE AS' tag is not a table called AS",
+  );
+  assert(
+    scanWriteMoment({ filePath: 'supabase/tests/notes_rls.test.sql', content: off }).length === 0,
+    'guard: writing a pgTAP test is not a risky change to the database',
+  );
+  // The guard is handed absolute paths. Only the project's own supabase/ folder decides.
+  const outer = '/home/me/supabase/tests/my-app/supabase/migrations/2_notes.sql';
+  assert(
+    scanWriteMoment({ filePath: outer, content: open }).length > 0,
+    'guard: a migration is read even when a folder above the project is called supabase/tests',
+  );
+  assert(
+    scanWriteMoment({ filePath: `/home/me/my-app/supabase/tests/notes.test.sql`, content: open })
+      .length === 0,
+    "guard: the project's own pgTAP test, by absolute path, is still skipped",
+  );
+  rmSync(dir, { recursive: true, force: true });
+}
+{
   // Every name below is invented. Files are given out of order on purpose: they apply by name.
   const run = (...sql: string[]) =>
     analyzeMigrations(

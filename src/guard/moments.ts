@@ -9,7 +9,7 @@
 import { scanIntent } from '../checks/intent.js';
 import { scanInjection } from '../checks/injection.js';
 import { BROWSER_ENV_PREFIXES, scanSource, sourceLine } from '../checks/secrets.js';
-import { analyzeMigrations } from '../checks/migrations.js';
+import { analyzeMigrations, neverApplied } from '../checks/migrations.js';
 import { checkUploadValidation } from '../checks/uploads.js';
 import type { Finding, Severity } from '../core/types.js';
 import type { Risk } from './verdict.js';
@@ -191,7 +191,7 @@ export function scanWriteMoment({ filePath, content }: PendingWrite): Risk[] {
     if (upload) risks.push(fromFinding(upload, filePath));
   }
 
-  if (SQL_FILE.test(filePath) || INLINE_SQL.test(content)) {
+  if (!neverApplied(filePath) && (SQL_FILE.test(filePath) || INLINE_SQL.test(content))) {
     // `supabaseContext: false` on purpose: a single pending file is not enough evidence that
     // the project uses the RLS model at all, and "this new table has no RLS" on a Prisma app
     // whose database sits behind a server is a false accusation. The rules that matter here —

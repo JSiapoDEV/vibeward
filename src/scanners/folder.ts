@@ -12,7 +12,7 @@ import {
 import { scanBackendFile } from '../checks/backend.js';
 import { ENV_TEMPLATE, isEnvFile, realEnvValues } from '../checks/env-file.js';
 import { checkUploadValidation } from '../checks/uploads.js';
-import { analyzeMigrations } from '../checks/migrations.js';
+import { analyzeMigrations, neverApplied } from '../checks/migrations.js';
 import { finish } from '../reporters/output.js';
 import { loadSupabaseExport } from './supabase-export.js';
 import { C, log } from '../core/terminal.js';
@@ -31,9 +31,6 @@ import {
 import type { CoverageEntry } from '../core/coverage.js';
 import type { Args } from '../core/args.js';
 import type { Finding } from '../core/types.js';
-
-/** Migrations a builder set aside and never applied. */
-const DISCARDED_MIGRATION = /(?:^|[\\/])\.bolt[\\/]supabase_discarded_migrations[\\/]/;
 
 const IGNORE_DIRS = new Set([
   // vibeward's own reports: rescanning one would count masked evidence as new findings.
@@ -324,9 +321,7 @@ function scanFile(
 
   if (ext === '.sql') {
     const content = read(file);
-    // Bolt moves a migration the user rejected to `.bolt/supabase_discarded_migrations/`. It
-    // never runs against the database, so what it would have done is not what the database is.
-    if (content && !DISCARDED_MIGRATION.test(rel)) state.migrations.push({ path: rel, content });
+    if (content && !neverApplied(rel)) state.migrations.push({ path: rel, content });
     return;
   }
 
