@@ -146,7 +146,7 @@ export function realEnvValues(content: string, { sample = false } = {}): string[
     // A path to a key file is not the key.
     if (/^(?:\.{0,2}\/|~\/|[A-Za-z]:\\)/.test(value)) continue;
     // Supabase's anon key and publishable keys are meant to be public.
-    if (isPublicByDesign(value)) continue;
+    if (isPublicByDesign(value, content)) continue;
     if (sample && !looksGenerated(value)) continue;
     names.push(name);
   }

@@ -13,10 +13,11 @@ import { checkWeb, webChecksNotEvaluated } from '../src/checks/web.js';
 import { parsePage } from '../src/checks/page.js';
 import { scanCommandMoment, scanWriteMoment } from '../src/guard/moments.js';
 import { scanFolder } from '../src/scanners/folder.js';
-import { mergeRepeatedSecrets } from '../src/checks/secrets.js';
+import { isPublicByDesign, mergeRepeatedSecrets } from '../src/checks/secrets.js';
 import { realEnvValues } from '../src/checks/env-file.js';
 import { redirectTarget } from '../src/http/crawl.js';
 import type { Finding } from '../src/core/types.js';
+import { createHmac } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -644,6 +645,182 @@ console.log('\n11. A secret has to be shaped like one');
     scanSource(`const k = "${fakeJwt('service_role')}"`, 'src/a.ts')[0]?.id ===
       'supabase_service_role',
     'a signed service_role JWT is still critical',
+  );
+}
+
+console.log('\n12. Stand-ins are not secrets, and real secrets that look like them still are');
+{
+  // Every value below is invented.
+  const none = (text: string, path = 'src/a.ts') => scanSource(text, path).length === 0;
+  const ids = (text: string, path = 'src/a.ts') => scanSource(text, path).map((f) => f.id);
+
+  // The Supabase CLI signs a local stack's keys with a secret it prints, so anyone can mint
+  // them. The key is harmless only where the server it goes to turns it away or is this machine.
+  const b64 = (o: unknown): string => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const signed = (payload: object, secret: string): string => {
+    const head = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(payload)}`;
+    return `${head}.${createHmac('sha256', secret).update(head).digest('base64url')}`;
+  };
+  const service = { iss: 'supabase-demo', role: 'service_role', exp: 1983812996 };
+  const demo = signed(service, 'super-secret-jwt-token-with-at-least-32-characters-long');
+  const client = (url: string) => `const db = createClient("${url}", "${demo}");`;
+  assert(
+    none(client('http://127.0.0.1:54321'), 'scripts/seed-local-db.js'),
+    'the demo service_role key sent to the local stack is not a leak',
+  );
+  assert(
+    none(`SUPABASE_URL=http://kong:8000\nSERVICE_KEY="${demo}"`, 'scripts/seed.sh'),
+    "nor sent to the local stack's own gateway",
+  );
+  assert(
+    none(client('https://qwmrtzkpbnvxclhgdsfa.supabase.co')),
+    'nor sent to a hosted project, which signs with its own secret and refuses it',
+  );
+  for (const [url, where] of [
+    ['https://db.my-app.com', 'a server of its own'],
+    ['http://203.0.113.7:54321', "the CLI's port on another machine"],
+  ] as const) {
+    assert(
+      ids(client(url))[0] === 'supabase_service_role',
+      `sent to ${where}, it is critical: that server trusts the published secret`,
+    );
+  }
+  assert(
+    ids(`const key = "${demo}"`, 'scripts/seed-local-db.js')[0] === 'supabase_service_role',
+    'with no server named, it stays critical',
+  );
+  assert(
+    isPublicByDesign(demo, 'SUPABASE_URL=http://127.0.0.1:54321') &&
+      !isPublicByDesign(demo, 'SUPABASE_URL=https://db.my-app.com') &&
+      !isPublicByDesign(demo),
+    'an env file reads it the same way: public only next to a local or hosted URL',
+  );
+  assert(
+    realEnvValues(`SUPABASE_URL=https://db.my-app.com\nSUPABASE_SERVICE_ROLE_KEY=${demo}\n`)
+      .length === 1 &&
+      realEnvValues(`SUPABASE_URL=http://localhost:54321\nSUPABASE_SERVICE_ROLE_KEY=${demo}\n`)
+        .length === 0,
+    'a committed .env with the demo key counts when its URL is remote',
+  );
+  assert(
+    ids(`const key = "${signed(service, 'a-secret-only-this-project-has-7Qx2')}"`)[0] ===
+      'supabase_service_role',
+    'the same claims signed with any other secret are critical anywhere',
+  );
+
+  assert(
+    none("const env = { SLACK_BOT_TOKEN: 'xoxb-test-token' };", 'src/notify.test.ts'),
+    'a Slack token made of words is not one',
+  );
+  const slack = ['xoxb', '2048193775', '7301846629518', 'Rk4wQz8TnB2vLm6pXs9JhY3d'].join('-');
+  assert(ids(`const t = "${slack}"`)[0] === 'slack_token', 'one shaped as Slack issues it is');
+
+  for (const [url, what] of [
+    ['postgres://u:x@db.qwmrtzkpbnvxclhgdsfa.supabase.co:5432/postgres', 'a one-letter password'],
+    [
+      'postgresql://postgres:synthetic-password@db.qwmrtzkpbnvxclhgdsfa.supabase.co/postgres',
+      'a password that says it is synthetic',
+    ],
+    ['psql postgres://usuario:senha@host/banco', '"password" in Portuguese'],
+    ["'postgresql://postgres:segredo@db.' + REF + '.supabase.co'", '"secret" in Portuguese'],
+    ['postgres://u:fixture-secret@db/test', 'a fixture for a password'],
+    ['postgresql://u:pa/ss@db.example.supabase.co:5432/postgres', 'an example host'],
+  ] as const) {
+    assert(
+      none(`const raw = '${url}';`, 'scripts/probe.mjs'),
+      `a connection string with ${what} holds no password`,
+    );
+  }
+  assert(
+    none(
+      'die "DATABASE_URL must be postgres://user[:password]@127.0.0.1|localhost|[::1]:port/db"',
+      'scripts/check-db.sh',
+    ),
+    'a line that spells out the syntax is not a connection string',
+  );
+  for (const password of ['Password2024', 'Kp7<vR2...mXq9']) {
+    assert(
+      ids(`const url = "postgres://app:${password}@db.prod-cluster.net:5432/app";`)[0] ===
+        'db_connection_string',
+      `a real-looking password is still critical (${password.length} characters)`,
+    );
+  }
+  // What a person sets often holds one of the stand-in words. A word inside a longer password,
+  // a digit, or a short password on a real server: a real credential, and a weak one.
+  for (const url of [
+    'mongodb+srv://admin:ChangeMe2024!@cluster0.ab1cd.mongodb.net/app',
+    'postgres://postgres.qwmrtzkpbnvxclhgdsfa:Yourstruly-2025@aws-0-us-east-1.pooler.supabase.com:6543/postgres',
+    'postgresql://postgres:MyDummyPass2024@db.qwmrtzkpbnvxclhgdsfa.supabase.co:5432/postgres',
+    'postgres://app:Redacted99@db.prod-cluster.net:5432/app',
+    'postgres://app:Gravel-Sample-Quilt@db.prod-cluster.net:5432/app',
+    'postgres://admin:9z@34.120.5.6:5432/prod',
+  ]) {
+    assert(
+      ids(`const url = "${url}";`)[0] === 'db_connection_string',
+      `a real password that resembles a stand-in is still critical (${url.split('@')[0]!.split(':').pop()})`,
+    );
+  }
+  for (const password of [
+    'YOUR_DB_PASSWORD',
+    'YourDbPassword',
+    'yourdbpassword',
+    'your-password-here',
+    'enter_password',
+    'xxx-fixture-xxx',
+    'synthetic-only',
+    'clave',
+    'contraseña',
+    'passwort',
+    'secreto',
+  ]) {
+    assert(
+      none(`const url = "postgres://app:${password}@db.prod-cluster.net:5432/app";`),
+      `a password made only of stand-in words is not one (${password})`,
+    );
+  }
+  for (const url of [
+    'postgresql://postgres:a@db.abcd.supabase.co:5432/postgres',
+    'postgresql://user:pw@host/db',
+    'postgresql://postgres.abcd:a@aws-0-sa-east-1.pooler.supabase.com:6543/postgres',
+    'postgres://postgres:aa@db.bbbbbbbbbbbbbbbbbbbb.supabase.co:5432/postgres',
+  ]) {
+    assert(
+      none(`const url = "${url}";`),
+      `a short password with a made-up host is not one (${url.split('@')[1]})`,
+    );
+  }
+  assert(
+    ids('const url = "postgres://postgres:Kq7vR2mXp9Lz@db.abcd.supabase.co:5432/postgres";')[0] ===
+      'db_connection_string',
+    'a real-looking password stays critical even where the host was made up: it may be real',
+  );
+  assert(
+    ids('| prod | postgres://app:Kq7vR2mXp9Lz@db.prod-cluster.net:5432|')[0] ===
+      'db_connection_string',
+    'a connection string in a table cell ends at the cell',
+  );
+
+  const bearer = (value: string) =>
+    `const secret = '${value}';\nfetch(u, { headers: { authorization: 'Bearer ' + secret } });`;
+  assert(
+    !ids(
+      bearer('fixture-worker-secret-8f3k2m9q4z'),
+      'src/app/api/worker/__tests__/route.test.ts',
+    ).includes('hardcoded_bearer'),
+    'a fixture behind Bearer is not a token',
+  );
+  assert(
+    ids(bearer('wk8f3K2m9Q4zLx7Rt5Vb')).includes('hardcoded_bearer'),
+    'a generated value behind Bearer still is',
+  );
+  const posthog = (prefix: string) => [prefix, 'Xq7mK2pL9vR4tN8wB3zY6cD1fG5hJ0sA'].join('_');
+  assert(
+    none(bearer(posthog('phc')), 'supabase/functions/_shared/log.ts'),
+    "PostHog's project key is meant for the browser",
+  );
+  assert(
+    ids(bearer(posthog('phx'))).includes('hardcoded_bearer'),
+    'its personal key is still a token',
   );
 }
 

@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import type { Finding, Severity, SupabaseConfig } from '../core/types.js';
 
 interface SecretPattern {
@@ -10,8 +11,11 @@ interface SecretPattern {
   why: string;
   exploit: string;
   references: string[];
-  /** Returns extra evidence fields, or null to discard the match (e.g. an anon JWT). */
-  validate?: (match: string) => Record<string, string> | null;
+  /**
+   * Returns extra evidence fields, or null to discard the match (e.g. an anon JWT). `text` is
+   * the whole file or bundle the match came from.
+   */
+  validate?: (match: string, text: string) => Record<string, string> | null;
   /**
    * Spanish prose for `--lang es`. Required rather than optional: a new pattern that ships
    * without a translation should fail to compile, not fail silently in a client's report.
@@ -48,6 +52,60 @@ function decodeJwtRole(jwt: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The secret the Supabase CLI signs a local stack's keys with: `supabase start` uses it and
+ * `supabase status` prints it. Anyone can mint a key with it, so the key itself is no secret.
+ * What matters is the server it is sent to.
+ */
+const SUPABASE_DEMO_JWT_SECRET = 'super-secret-jwt-token-with-at-least-32-characters-long';
+
+/** The CLI's demo keys, `iss: supabase-demo`: signed with the published secret above. */
+function isSupabaseDemoKey(jwt: string): boolean {
+  const [header, payload, signature] = jwt.split('.');
+  if (!header || !payload || !signature) return false;
+  const expected = createHmac('sha256', SUPABASE_DEMO_JWT_SECRET)
+    .update(`${header}.${payload}`)
+    .digest('base64url');
+  return expected === signature;
+}
+
+/**
+ * Where a text points its Supabase client: a `SUPABASE_URL`-style setting, the first argument
+ * of `createClient`, and any address on the CLI's API port, 54321.
+ */
+const SUPABASE_URL_SPOTS = [
+  /supabase[\w-]*?(?:url|uri|host|endpoint)["'`]?\s*[:=]\s*["'`]?(https?:\/\/[^\s"'`,)]+)/gi,
+  /createClient\(\s*["'`](https?:\/\/[^"'`]+)["'`]/g,
+  /(https?:\/\/[^\s"'`/]+:54321)(?![\d])/g,
+];
+
+/** This machine, or the CLI's own containers reaching each other (`kong`, `supabase_kong_x`). */
+const LOCAL_SUPABASE_HOST =
+  /^(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal|kong|supabase_kong_[\w-]+)$/i;
+
+/** A project Supabase hosts: it signs with a secret of its own and refuses the demo keys. */
+const HOSTED_SUPABASE_HOST = /\.supabase\.(?:co|in)$/i;
+
+/**
+ * Whether a demo key found in `text` can only reach a Supabase that is fine with it: the local
+ * stack `supabase start` set up, or a hosted project, which turns the key away. A server
+ * anywhere else that trusts the published secret — `supabase start` run on a VPS — gives anyone
+ * full access, and a text that names no server leaves that open. Both stay findings.
+ */
+function demoKeyGoesNowhere(text: string): boolean {
+  const hosts: string[] = [];
+  for (const spot of SUPABASE_URL_SPOTS) {
+    for (const m of text.matchAll(spot)) {
+      const host = URL.canParse(m[1]!) ? new URL(m[1]!).hostname : null;
+      if (host) hosts.push(host);
+    }
+  }
+  return (
+    hosts.length > 0 &&
+    hosts.every((h) => LOCAL_SUPABASE_HOST.test(h) || HOSTED_SUPABASE_HOST.test(h))
+  );
 }
 
 function mask(s: string): string {
@@ -101,11 +159,12 @@ export function typedByHand(value: string): boolean {
 }
 
 /**
- * Names that can never be a real server: the domains reserved for documentation and tests
- * (RFC 2606, RFC 6761). A connection string pointing at one is an example.
+ * Names that stand for a server rather than name one: the domains reserved for documentation
+ * and tests (RFC 2606, RFC 6761), and, wider than those RFCs, a name with `example` as one of
+ * its labels — what docs and tests write for the part they do not know
+ * (`db.example.supabase.co`). A connection string pointing at one is an example.
  */
-export const RESERVED_HOST =
-  /(?:^|\.)example\.(?:com|org|net)$|\.(?:test|example|invalid|localhost)$/i;
+export const RESERVED_HOST = /(?:^|\.)example\.|\.(?:test|example|invalid|localhost)$/i;
 
 /** `key` with its prefix cut off, or null when the rest is not shaped like a generated key. */
 function keyAfter(prefix: RegExp, key: string, mixedCase = true): string | null {
@@ -121,9 +180,110 @@ function signedJwt(jwt: string): boolean {
   return (jwt.split('.')[2]?.length ?? 0) >= 43;
 }
 
-/** A value written as a stand-in or filled in later, never a literal credential. */
+/** Words that say a password is not the real one. */
+const STAND_IN_MARKS = new Set(
+  (
+    'your yours example sample placeholder dummy fake fixture synthetic redacted changeme ' +
+    'change replace insert enter here tu su seu sua votre dein ihr'
+  ).split(' '),
+);
+
+/** Words a stand-in password is written with besides those (`your-db-password`). */
+const STAND_IN_FILLER = new Set(
+  (
+    'my the db database postgres postgresql pg mysql mongo mongodb redis user username admin ' +
+    'root app password passwd pass pwd pw secret secure strong super long very key token value ' +
+    'me goes and of to for with at least characters chars senha contraseña contrasena clave ' +
+    'passwort segredo secreto mot de passe aqui hier ici only test testing local dev ci mock'
+  ).split(' '),
+);
+
+/**
+ * How `word` splits into stand-in words (`yourdbpassword` → your, db, password): `null` when it
+ * does not, `'mark'` when one of the words says it is a stand-in, `'filler'` when none does.
+ */
+function standInWords(word: string): 'mark' | 'filler' | null {
+  // reach[i]: whether the first i letters split — -1 no, 0 with filler only, 1 with a mark.
+  const reach = [0, ...Array<number>(word.length).fill(-1)];
+  for (let end = 1; end <= word.length; end++) {
+    for (let start = 0; start < end; start++) {
+      if (reach[start]! < 0) continue;
+      const part = word.slice(start, end);
+      if (STAND_IN_MARKS.has(part)) reach[end] = 1;
+      else if (STAND_IN_FILLER.has(part) || /^x+$/.test(part)) {
+        reach[end] = Math.max(reach[end]!, reach[start]!);
+      }
+    }
+  }
+  const at = reach[word.length]!;
+  return at === 1 ? 'mark' : at === 0 ? 'filler' : null;
+}
+
+/**
+ * A password written to stand for one: nothing but stand-in words, one of them saying so —
+ * `YOUR_DB_PASSWORD`, `synthetic-password`, `fixture-secret`. A word inside a longer password
+ * does not count, and neither does a digit: `ChangeMe2024!` and `Yourstruly-2025` are what a
+ * person sets, and a weak password on a real server is a worse finding, not a false one.
+ */
+function standInPassword(password: string): boolean {
+  let plain = password;
+  try {
+    plain = decodeURIComponent(password);
+  } catch {
+    // Not percent-encoded: read it as written.
+  }
+  if (/\d/.test(plain)) return false;
+  const words = plain
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-zñ]+/)
+    .filter(Boolean);
+  const splits = words.map(standInWords);
+  return splits.length > 0 && splits.every((s) => s !== null) && splits.includes('mark');
+}
+
+/**
+ * Whether `ref` could be a Supabase project ref: every project gets 20 random lowercase letters,
+ * so a run of one letter, or a few letters repeated (`bbbb…`, `abcdabcd…`), is a test's.
+ */
+function supabaseRef(ref: string): boolean {
+  return /^[a-z]{20}$/.test(ref) && new Set(ref).size >= 5;
+}
+
+/**
+ * A host no database answers at: the word docs write for one (`host`), or a Supabase project
+ * whose ref is not one (`db.abcd.supabase.co`).
+ */
+function standInHost(host: string): boolean {
+  const name = host.replace(/[:/?].*$/, '').toLowerCase();
+  if (/^(?:host|hostname)$/.test(name)) return true;
+  const ref = /^(?:db\.)?([^.]+)\.supabase\.co$/.exec(name)?.[1];
+  return ref !== undefined && !supabaseRef(ref);
+}
+
+/** A user no database has: one or two characters, or Supabase's pooler user with a made-up ref. */
+function standInUser(user: string): boolean {
+  const ref = /^postgres\.(.+)$/.exec(user)?.[1];
+  return user.length <= 2 || (ref !== undefined && !supabaseRef(ref));
+}
+
+/**
+ * A password of one or two characters with a user or a host that is just as made up
+ * (`postgres://u:p@…`, `user:pw@host`, `postgres.abcd:a@…pooler.supabase.com`): what a test
+ * writes to exercise a parser. A short password on a real server is not enough — it is the
+ * worst kind there is.
+ */
+function standInLogin(user: string, password: string, host: string): boolean {
+  return password.length <= 2 && (standInUser(user) || standInHost(host));
+}
+
+/**
+ * A value written as a stand-in or filled in later, never a literal credential. The words
+ * "password" and "secret" count in the languages their readers write them in
+ * (`postgres://usuario:senha@host`).
+ */
 const TEMPLATED =
-  /\$\{|\{\{|^\$[A-Za-z_]|^<[^>]*>$|^\[[^\]]*\]$|^%s$|^\*+$|^x{3,}$|^(?:password|passwd|pass|pwd|secret|changeme)$|your[-_]?pass/i;
+  /\$\{|\{\{|^\$[A-Za-z_]|^<[^>]*>$|^\[[^\]]*\]$|^%s$|^\*+$|^x{3,}$|^(?:password|passwd|pass|pwd|secret|changeme|senha|contrase[ñn]a|clave|passwort|segredo|secreto)$|your[-_]?pass/i;
 
 const JWT_RE = /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
 // New-format Supabase keys (2025+): sb_publishable_ is public; sb_secret_ bypasses RLS.
@@ -144,8 +304,12 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     check: 6,
     cwe: 'CWE-798',
     regex: new RegExp(JWT_RE.source, 'g'),
-    validate: (match) =>
-      decodeJwtRole(match) === 'service_role' && signedJwt(match) ? { role: 'service_role' } : null,
+    validate: (match, text) =>
+      decodeJwtRole(match) === 'service_role' &&
+      signedJwt(match) &&
+      !(isSupabaseDemoKey(match) && demoKeyGoesNowhere(text))
+        ? { role: 'service_role' }
+        : null,
     exploit:
       'The service_role key is in the client bundle. Anyone can extract it and hit the Supabase REST/GraphQL API with full privileges, bypassing every RLS policy — read, modify or delete any table.',
     why: 'This is the single most dangerous exposure possible. It grants total database access to anyone who views the page, regardless of your security rules. Rotate it today.',
@@ -345,6 +509,9 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     check: 2,
     cwe: 'CWE-798',
     regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+    // Slack issues numbers and a random tail (`xoxb-<digits>-<digits>-<alnum>`); a test's
+    // `xoxb-test-token` is words.
+    validate: (match) => (keyAfter(/^xox[baprs]-/, match, false) ? {} : null),
     exploit:
       'A Slack token can read and post messages, list users and channels, and exfiltrate workspace data at its granted scope.',
     why: 'Revoke it in the Slack app settings and rotate.',
@@ -371,13 +538,22 @@ export const SECRET_PATTERNS: SecretPattern[] = [
       // strings reported as critical across 27 public apps; none of them held a password.
       const parts = /^[^:]+:\/\/([^:]*):(.*)@([^@]*)$/.exec(match);
       if (parts && [parts[1], parts[2], parts[3]].some((p) => TEMPLATED.test(p!))) return null;
+      if (parts && standInPassword(parts[2]!)) return null;
+      // No URL has `[`, `]`, `|`, `^` or `\` in its user name. Those make a regular expression or
+      // a syntax line (`postgres://user[:password]@host|localhost`), quoted to check or explain
+      // a connection string, not one.
+      if (parts && /[[\]|^\\]/.test(parts[1]!)) return null;
+      // Nor a `|` in its host: what follows one is the next cell of a table or the next
+      // alternative, and the host is what comes before it.
+      const hostPart = parts ? parts[3]!.split('|')[0]! : (/@([^@]*)$/.exec(match)?.[1] ?? '');
       // A host starts with a letter, a digit or `[` (IPv6). `#g` is the end of a sed command
       // that redacts connection strings, quoted in a README: a pattern, not a database.
-      if (parts && !/^[A-Za-z0-9[]/.test(parts[3]!)) return null;
-      if (parts && RESERVED_HOST.test(parts[3]!.replace(/[:/?].*$/, ''))) return null;
+      if (!/^[A-Za-z0-9[]/.test(hostPart)) return null;
+      if (parts && standInLogin(parts[1]!, parts[2]!, hostPart)) return null;
+      if (RESERVED_HOST.test(hostPart.replace(/[:/?].*$/, ''))) return null;
       // A database on this machine — the dev container, the test database — is reachable only
       // from here. Its password is a local convenience, not a credential anyone outside holds.
-      const host = /@\[?([^\]:/?\s'"]+)/.exec(match)?.[1]?.toLowerCase() ?? '';
+      const host = /^\[?([^\]:/?\s'"]+)/.exec(hostPart)?.[1]?.toLowerCase() ?? '';
       if (/^(localhost|127(?:\.\d+){3}|0\.0\.0\.0|::1|host\.docker\.internal)$/.test(host))
         return null;
       return { snippet: mask(match) };
@@ -475,7 +651,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
     cwe: 'CWE-798',
     regex:
       /\b(api[_-]?key|secret[_-]?key|secret|password|passwd|token|auth[_-]?token|private[_-]?key)\b\s*[:=]\s*["'`][A-Za-z0-9_\-./+=]{16,}["'`]/gi,
-    validate: (match) => {
+    validate: (match, text) => {
       if (
         /your[_-]?|example|placeholder|xxxx|<.*>|\.\.\.|changeme|dummy|test[_-]?key/i.test(match)
       ) {
@@ -485,7 +661,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
       // public by design. Asking someone to review a value this can prove is fine is noise,
       // and on the stack this tool exists for it was noise twice per app.
       const literal = /["'`]([^"'`]+)["'`]\s*$/.exec(match)?.[1];
-      if (literal && isPublicByDesign(literal)) return null;
+      if (literal && isPublicByDesign(literal, text)) return null;
       return { snippet: mask(match) };
     },
     exploit: 'If this is a live secret, anyone reading the bundle can use it directly.',
@@ -579,7 +755,7 @@ const BEARER_PATTERN: SecretPattern = {
 
 /** Obvious documentation stand-ins, so a README example is never reported as a live key. */
 const PLACEHOLDER =
-  /^(?:your|my|example|sample|test|demo|dummy|fake|changeme|replace|insert|token|abc|xxx)|(?:here|placeholder|token|key)$|\.\.\.|<|\$\{/i;
+  /^(?:your|my|example|sample|test|demo|dummy|fake|fixture|changeme|replace|insert|token|abc|xxx)|(?:here|placeholder|token|key)$|\.\.\.|<|\$\{/i;
 
 /** A JWT: three base64url segments, the first one a `{"alg"…` header. */
 const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -607,10 +783,15 @@ function looksGenerated(value: string): boolean {
  * behind `Authorization: Bearer`, exactly as Supabase's own client does.
  *
  * `service_role` is deliberately not here. That one bypasses RLS and is a critical finding of
- * its own, caught by `supabase_service_role`.
+ * its own, caught by `supabase_service_role` — unless it is the CLI's demo key and `text`, the
+ * file it was found in, sends it only to a local stack or a hosted project (see
+ * `demoKeyGoesNowhere`). PostHog's project key (`phc_`) only sends events and is meant for the
+ * browser; its personal keys (`phx_`) are not here.
  */
-export function isPublicByDesign(value: string): boolean {
-  if (/^sb_publishable_/.test(value)) return true;
+export function isPublicByDesign(value: string, text?: string): boolean {
+  if (/^(?:sb_publishable_|phc_)/.test(value)) return true;
+  const demo = text !== undefined && JWT_SHAPE.test(value) && isSupabaseDemoKey(value);
+  if (demo && demoKeyGoesNowhere(text)) return true;
   const role = decodeJwtRole(value);
   return role === 'anon' || role === 'authenticated';
 }
@@ -623,7 +804,7 @@ function* matchBearerTokens(text: string): Generator<RawMatch> {
   let m: RegExpExecArray | null;
   while ((m = inline.exec(text)) !== null) {
     const value = m[1]!;
-    if (looksGenerated(value) && !isPublicByDesign(value) && !found.has(value)) {
+    if (looksGenerated(value) && !isPublicByDesign(value, text) && !found.has(value)) {
       found.set(value, m.index);
     }
   }
@@ -645,7 +826,7 @@ function* matchBearerTokens(text: string): Generator<RawMatch> {
     const candidates = new Map<string, number>();
     while ((a = assign.exec(text)) !== null) {
       const value = a[1]!;
-      if (looksGenerated(value) && !isPublicByDesign(value)) candidates.set(value, a.index);
+      if (looksGenerated(value) && !isPublicByDesign(value, text)) candidates.set(value, a.index);
     }
     if (candidates.size !== 1) continue;
 
@@ -804,7 +985,7 @@ function* matchSecrets(text: string): Generator<RawMatch> {
       let extra: Record<string, string> = {};
       if (!HAND_CHECK_EXEMPT.has(pat.id) && typedByHand(raw)) continue;
       if (pat.validate) {
-        const v = pat.validate(raw);
+        const v = pat.validate(raw, text);
         if (!v) continue;
         extra = v;
       }
