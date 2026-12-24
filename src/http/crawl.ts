@@ -77,6 +77,47 @@ function hostOf(url: string): string | null {
   }
 }
 
+/**
+ * Whether `to` is still the site `from` names: the same host, or one of them a subdomain of
+ * the other (`example.com` → `www.example.com`, `app.example.com` → `example.com`).
+ *
+ * A sign-in wall in front of a deployment sends the visitor to somebody else's host: Vercel's
+ * deployment protection answers with a redirect to `vercel.com/login`, Cloudflare Access to
+ * `*.cloudflareaccess.com`. What loads there is not the site that was asked about.
+ */
+export function sameSite(from: string, to: string): boolean {
+  if (!URL.canParse(from) || !URL.canParse(to)) return true;
+  const a = new URL(from).hostname;
+  const b = new URL(to).hostname;
+  return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
+}
+
+const SIGN_IN_PATH = /(?:^|[/_-])(?:log-?in|sign-?in|sso|auth|oauth|authorize)(?:$|[/_.-])/i;
+
+/**
+ * Whether a redirect to another site is a sign-in wall rather than a move to a new domain. A
+ * wall does both of these: it lands on a sign-in page, and it keeps the way back to the site
+ * that sent the visitor (`vercel.com/login?next=…my-app.vercel.app…`,
+ * `….cloudflareaccess.com/cdn-cgi/access/login/app.example.com`). Either one alone is a site
+ * that moved: `my-app.vercel.app` → `my-app.com/login` is the app's own sign-in page on its
+ * own domain, and `oldbrand.com` → `newbrand.io/?from=oldbrand.com` a new name. Those are
+ * scanned where they landed.
+ */
+export function signInWall(from: string, to: string): boolean {
+  if (!URL.canParse(from) || !URL.canParse(to)) return false;
+  const back = new URL(from).hostname;
+  const { pathname, search } = new URL(to);
+  let rest = `${pathname}${search}`;
+  for (let i = 0; i < 3; i++) {
+    try {
+      rest = decodeURIComponent(rest);
+    } catch {
+      break;
+    }
+  }
+  return SIGN_IN_PATH.test(pathname) && rest.includes(back);
+}
+
 /** Absolute http(s) URL for any reference, hash stripped. Used for assets, not pages. */
 function absolutize(ref: string, base: string): string | null {
   const t = ref.trim();

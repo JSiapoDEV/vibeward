@@ -16,7 +16,7 @@ import { builderFromHost } from '../checks/review-signals.js';
 import { fetchText } from '../http/client.js';
 import type { FetchResult } from '../http/client.js';
 import { discoverScripts, discoverChunksFromBundle } from '../http/discovery.js';
-import { crawlSite } from '../http/crawl.js';
+import { crawlSite, sameSite, signInWall } from '../http/crawl.js';
 import {
   scanText,
   scanCrawledPages,
@@ -223,7 +223,24 @@ async function fetchMainPage(target: string): Promise<FetchResult | null> {
     );
     return null;
   }
-  log(` ${C.green}ok${C.reset} (${mainPage.status})`);
+  // Every phase after this one reads the page that loaded. A site that moved to its own domain
+  // is still the app; another site's sign-in page would be scanned, and reported, under this
+  // site's name.
+  const landed = mainPage.finalUrl ?? target;
+  const elsewhere = !sameSite(target, landed);
+  const { origin, pathname } = new URL(landed);
+  if (elsewhere && signInWall(target, landed)) {
+    log(` ${C.yellow}redirected${C.reset}`);
+    log(
+      `\n${C.red}${target} sends visitors to a sign-in page on another site, ${origin}${pathname}. There is nothing of this site to scan.${C.reset}`,
+    );
+    log(
+      `${C.gray}A protected deployment shows its app only to people who sign in, and vibeward sees what a visitor sees.${C.reset}`,
+    );
+    return null;
+  }
+  const moved = elsewhere ? `, moved to ${origin}${pathname}` : '';
+  log(` ${C.green}ok${C.reset} (${mainPage.status})${moved}`);
   return mainPage;
 }
 

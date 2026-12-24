@@ -7,8 +7,13 @@ import { resolveSourceMapUrl, sourceMapFinding } from '../src/checks/sourcemaps.
 import { checkPlainHttp, followPlainHttp } from '../src/checks/transport.js';
 import { checkCookies, checkMixedContent } from '../src/checks/browser.js';
 import { contrastTrustCenter, parseTrustCenter } from '../src/checks/trust.js';
+import { sameSite, signInWall } from '../src/http/crawl.js';
 import type { Finding } from '../src/core/types.js';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { assert, done } from './harness.js';
 
@@ -298,6 +303,121 @@ console.log('\n4. Cookies, mixed content and the Lovable Trust center');
     contrastTrustCenter(stale, [], null)[0]!.en.includes('stale'),
     'an expired document is called stale, not failed',
   );
+}
+
+console.log('\n5. The page that loaded belongs to the site asked about');
+{
+  assert(sameSite('https://app.test', 'https://app.test/home'), 'the same host is the same site');
+  assert(sameSite('http://app.test', 'https://app.test/'), 'moving to HTTPS keeps the site');
+  assert(sameSite('https://app.test', 'https://www.app.test/'), 'adding www keeps the site');
+  assert(sameSite('https://www.app.test', 'https://app.test/'), 'dropping www keeps the site');
+  assert(
+    sameSite('https://app.test', 'https://login.app.test/'),
+    'a sign-in page on a subdomain is still the site',
+  );
+  assert(
+    !sameSite('https://my-app.vercel.app', 'https://vercel.com/login?next=%2Fsso-api'),
+    "Vercel's deployment protection sends visitors to another site",
+  );
+  assert(
+    !sameSite('https://my-app.pages.dev', 'https://team.cloudflareaccess.com/cdn-cgi/access/login'),
+    'so does Cloudflare Access',
+  );
+  assert(
+    !sameSite('https://my-app.vercel.app', 'https://other-app.vercel.app/'),
+    'two deployments on the same platform are two sites',
+  );
+  assert(!sameSite('https://app.test', 'https://notapp.test/'), 'a suffix is not a subdomain');
+  assert(sameSite('https://app.test', 'not a url'), 'nothing to compare, nothing to stop');
+
+  const vercelLogin =
+    'https://vercel.com/login?next=%2Fsso-api%3Furl%3Dhttps%253A%252F%252Fmy-app.vercel.app%252F';
+  assert(
+    signInWall('https://my-app.vercel.app', vercelLogin),
+    "Vercel's protection is a sign-in wall",
+  );
+  assert(
+    signInWall(
+      'https://app.example.com',
+      'https://team.cloudflareaccess.com/cdn-cgi/access/login/app.example.com?kid=1',
+    ),
+    'so is Cloudflare Access',
+  );
+  assert(
+    signInWall(
+      'https://app.test',
+      'https://tenant.idp.test/authorize?redirect_uri=https%3A%2F%2Fapp.test%2Fcallback',
+    ),
+    'and an identity provider that will send the visitor back',
+  );
+  assert(
+    !signInWall('https://my-app.vercel.app', 'https://my-app.com/'),
+    'a deployment that moved to its own domain is not a wall: it is scanned there',
+  );
+  assert(
+    !signInWall('https://app.test', 'https://notapp.test/en/'),
+    'the new host containing the old name is not a way back',
+  );
+  // A wall needs both signs. The app's own sign-in page on its new domain is the app.
+  for (const [from, to] of [
+    ['https://my-app.vercel.app', 'https://my-app.com/login'],
+    ['https://my-app.lovable.app', 'https://my-app.com/auth'],
+    ['http://203.0.113.7', 'https://my-app.com/sign-in'],
+  ] as const) {
+    assert(!signInWall(from, to), `${from} → ${to} is the app's own sign-in page: scanned`);
+  }
+  for (const [from, to] of [
+    ['https://oldbrand.com', 'https://newbrand.io/?utm_source=oldbrand.com'],
+    ['https://my-app.vercel.app', 'https://my-app.com/?ref=my-app.vercel.app'],
+  ] as const) {
+    assert(!signInWall(from, to), `${from} → ${to} names where it came from, but is no sign-in`);
+  }
+
+  // The real CLI against a server we control. 127.0.0.1 and localhost are two hosts, so a
+  // redirect from one to the other is a redirect to another site.
+  const server = createServer((req, res) => {
+    const port = (server.address() as AddressInfo).port;
+    const fromIp = (req.headers.host ?? '').startsWith('127.0.0.1');
+    const back = encodeURIComponent(`http://127.0.0.1:${port}/`);
+    if (fromIp && req.url === '/') {
+      res.writeHead(302, { Location: `http://localhost:${port}/login?next=${back}` }).end();
+    } else if (fromIp && req.url === '/moved') {
+      res.writeHead(302, { Location: `http://localhost:${port}/login` }).end();
+    } else {
+      res.writeHead(200, { 'content-type': 'text/html' }).end('<html><body>sign in</body></html>');
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const port = (server.address() as AddressInfo).port;
+  const cli = join(import.meta.dirname, '..', 'src', 'cli.ts');
+  const cwd = mkdtempSync(join(tmpdir(), 'vibeward-wall-'));
+  const scan = (url: string) =>
+    new Promise<{ code: number | null; out: string }>((resolve) => {
+      const child = spawn(
+        process.execPath,
+        ['--import', import.meta.resolve('tsx'), cli, url, '--passive', '--stdout'],
+        { cwd, env: { ...process.env, CI: '', GITHUB_ACTIONS: '' } },
+      );
+      let out = '';
+      child.stdout.on('data', (d) => (out += d));
+      child.stderr.on('data', (d) => (out += d));
+      child.on('close', (code) => resolve({ code, out }));
+    });
+  try {
+    const wall = await scan(`http://127.0.0.1:${port}/`);
+    assert(
+      wall.code === 1 && /sign-in page on another site/.test(wall.out),
+      'a sign-in wall on another site stops the scan, exit 1, and says why',
+    );
+    const moved = await scan(`http://127.0.0.1:${port}/moved`);
+    assert(
+      moved.code !== 1 && /"target"/.test(moved.out),
+      "the app's own sign-in page on another host is scanned",
+    );
+  } finally {
+    server.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
 }
 
 done();
