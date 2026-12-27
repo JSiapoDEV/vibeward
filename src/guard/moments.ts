@@ -191,7 +191,7 @@ export function scanWriteMoment({ filePath, content }: PendingWrite): Risk[] {
     if (upload) risks.push(fromFinding(upload, filePath));
   }
 
-  if (!neverApplied(filePath) && (SQL_FILE.test(filePath) || INLINE_SQL.test(content))) {
+  if (!neverApplied(filePath, content) && (SQL_FILE.test(filePath) || INLINE_SQL.test(content))) {
     // `supabaseContext: false` on purpose: a single pending file is not enough evidence that
     // the project uses the RLS model at all, and "this new table has no RLS" on a Prisma app
     // whose database sits behind a server is a false accusation. The rules that matter here —

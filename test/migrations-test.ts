@@ -464,15 +464,20 @@ console.log('\n5. Migrations are judged by what they leave behind');
   const dir = mkdtempSync(join(tmpdir(), 'vibeward-pgtap-'));
   const off = 'CREATE TABLE notes (id uuid);\nALTER TABLE notes DISABLE ROW LEVEL SECURITY;';
   const open = 'CREATE POLICY "anyone" ON notes FOR UPDATE TO anon USING (true);';
+  const pgtap = (sql: string) =>
+    `BEGIN;\nSELECT plan(1);\n${sql}\nSELECT * FROM finish();\nROLLBACK;`;
   for (const sub of ['supabase/tests', 'docs']) mkdirSync(join(dir, sub), { recursive: true });
-  writeFileSync(join(dir, 'supabase', 'tests', 'notes_rls.test.sql'), `BEGIN;\n${off}\nROLLBACK;`);
+  writeFileSync(join(dir, 'supabase', 'tests', 'notes_rls.test.sql'), pgtap(off));
+  // Not every file there is a test: one that runs no plan is SQL like any other.
+  writeFileSync(join(dir, 'supabase', 'tests', 'seed.sql'), open);
   // A setup script kept in docs/ is often what someone ran in the SQL editor: still read.
   writeFileSync(join(dir, 'docs', 'setup.sql'), open);
   const read = scanFolder(dir, null).migrations.map((m) => m.path.split(/[\\/]/).join('/'));
   assert(
-    !read.some((p) => p.startsWith('supabase/tests/')),
+    !read.includes('supabase/tests/notes_rls.test.sql'),
     'a pgTAP test in supabase/tests is not read as the schema',
   );
+  assert(read.includes('supabase/tests/seed.sql'), 'SQL there that runs no test plan still is');
   assert(read.includes('docs/setup.sql'), 'SQL kept in docs/ is still read');
   const trigger = `CREATE EVENT TRIGGER lock_new_tables ON ddl_command_end
     WHEN TAG IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
@@ -484,7 +489,8 @@ console.log('\n5. Migrations are judged by what they leave behind');
     "an event trigger's 'CREATE TABLE AS' tag is not a table called AS",
   );
   assert(
-    scanWriteMoment({ filePath: 'supabase/tests/notes_rls.test.sql', content: off }).length === 0,
+    scanWriteMoment({ filePath: 'supabase/tests/notes_rls.test.sql', content: pgtap(off) })
+      .length === 0,
     'guard: writing a pgTAP test is not a risky change to the database',
   );
   // The guard is handed absolute paths. Only the project's own supabase/ folder decides.
@@ -494,10 +500,24 @@ console.log('\n5. Migrations are judged by what they leave behind');
     'guard: a migration is read even when a folder above the project is called supabase/tests',
   );
   assert(
-    scanWriteMoment({ filePath: `/home/me/my-app/supabase/tests/notes.test.sql`, content: open })
-      .length === 0,
+    scanWriteMoment({
+      filePath: `/home/me/my-app/supabase/tests/notes.test.sql`,
+      content: pgtap(open),
+    }).length === 0,
     "guard: the project's own pgTAP test, by absolute path, is still skipped",
   );
+  // A project kept inside a folder called supabase/tests: its own SQL is under that folder too.
+  for (const [file, content] of [
+    ['db/migrations/001.sql', open],
+    ['prisma/migrations/20240101/migration.sql', off],
+    ['schema.sql', open],
+    ['src/lib/setup.ts', `await sql\`${open}\`;`],
+  ] as const) {
+    assert(
+      scanWriteMoment({ filePath: `/home/me/supabase/tests/my-app/${file}`, content }).length > 0,
+      `guard: a project inside a folder called supabase/tests is read (${file})`,
+    );
+  }
   rmSync(dir, { recursive: true, force: true });
 }
 {

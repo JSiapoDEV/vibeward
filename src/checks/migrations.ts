@@ -15,20 +15,50 @@ import {
   type SqlFunction,
 } from './sql-text.js';
 
+/** What every pgTAP test runs: `select plan(3)` or `select no_plan()`, then `finish()`. */
+const PGTAP_CALL =
+  /\b(?:select|perform)\s+(?:\*\s+from\s+)?(?:\w+\.)?(?:plan\s*\(\s*\d+\s*\)|no_plan\s*\(\s*\)|finish\s*\(\s*\))/i;
+
+/**
+ * A script that opens a transaction and rolls it back, committing nothing: a test written in
+ * plain SQL, which leaves the database as it found it. Comments and psql's own commands
+ * (`\echo`) around it do not count.
+ */
+function rolledBack(sql: string): boolean {
+  const body = sql
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/^\s*\\.*$/gm, ' ')
+    .trim();
+  return (
+    /^(?:begin|start\s+transaction)\b/i.test(body) &&
+    /\brollback\s*;?$/i.test(body) &&
+    !/^\s*commit\b/im.test(body)
+  );
+}
+
 /**
  * SQL that never runs against the project's database, so what it would do is not what the
  * database is:
  * - Bolt moves a migration the user rejected to `.bolt/supabase_discarded_migrations/`.
  * - `supabase/tests/` holds pgTAP tests, run by `supabase test db` against the local database
  *   it starts. A test switches RLS off or runs dynamic SQL to set up the case it checks.
+ *
+ * The folder alone does not make a test. The guard is handed absolute paths, and a project may
+ * sit inside a folder that happens to be called `supabase/tests`; then its own migrations, its
+ * schema and the SQL inside its code are all under it. So the file has to be SQL in the last
+ * `supabase/tests/` of the path, and read like a test: pgTAP, or plain SQL that rolls back.
  */
-export function neverApplied(path: string): boolean {
+export function neverApplied(path: string, content: string): boolean {
   const p = path.replace(/\\/g, '/');
   if (/(?:^|\/)\.bolt\/supabase_discarded_migrations\//.test(p)) return true;
-  // The project's `supabase/` folder is the last one in the path. The guard is handed absolute
-  // paths, and a folder further up may happen to be called `supabase/tests` too.
   const last = [...p.matchAll(/(?:^|\/)supabase\//g)].pop();
-  return last !== undefined && p.slice(last.index + last[0].length).startsWith('tests/');
+  return (
+    last !== undefined &&
+    p.slice(last.index + last[0].length).startsWith('tests/') &&
+    /\.sql$/i.test(p) &&
+    (PGTAP_CALL.test(content) || rolledBack(content))
+  );
 }
 
 export interface SqlFile {

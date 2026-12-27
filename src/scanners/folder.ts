@@ -321,7 +321,7 @@ function scanFile(
 
   if (ext === '.sql') {
     const content = read(file);
-    if (content && !neverApplied(rel)) state.migrations.push({ path: rel, content });
+    if (content && !neverApplied(rel, content)) state.migrations.push({ path: rel, content });
     return;
   }
 
