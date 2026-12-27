@@ -237,6 +237,11 @@ async function fetchMainPage(target: string): Promise<FetchResult | null> {
     log(
       `${C.gray}A protected deployment shows its app only to people who sign in, and vibeward sees what a visitor sees.${C.reset}`,
     );
+    // The same two signs come from an app that sends its visitors to its own sign-in page on
+    // its own domain with a full return address (`?next=https://my-app.vercel.app/`).
+    log(
+      `${C.gray}If that sign-in page is the app's own, scan it where it is: vibeward ${origin}${C.reset}`,
+    );
     return null;
   }
   const moved = elsewhere ? `, moved to ${origin}${pathname}` : '';

@@ -1,6 +1,7 @@
 // What a URL scan reads from the first response: headers, source maps, transport, cookies.
 // Synthetic data only: no real secrets. The transport section binds loopback listeners of its
-// own and requests nothing else.
+// own, the sign-in wall section one on every interface, and both reach them only through
+// loopback: nothing else is requested.
 
 import { checkHeaders } from '../src/checks/headers.js';
 import { resolveSourceMapUrl, sourceMapFinding } from '../src/checks/sourcemaps.js';
