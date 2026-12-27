@@ -718,7 +718,7 @@ console.log('\n12. Stand-ins are not secrets, and real secrets that look like th
   for (const [url, what] of [
     ['postgres://u:x@db.qwmrtzkpbnvxclhgdsfa.supabase.co:5432/postgres', 'a one-letter password'],
     [
-      'postgresql://postgres:synthetic-password@db.qwmrtzkpbnvxclhgdsfa.supabase.co/postgres',
+      'postgresql://postgres:synthetic-password@postgres:5432/app',
       'a password that says it is synthetic',
     ],
     ['psql postgres://usuario:senha@host/banco', '"password" in Portuguese'],
@@ -774,7 +774,7 @@ console.log('\n12. Stand-ins are not secrets, and real secrets that look like th
     'secreto',
   ]) {
     assert(
-      none(`const url = "postgres://app:${password}@db.prod-cluster.net:5432/app";`),
+      none(`const url = "postgres://app:${password}@db:5432/app";`),
       `a password made only of stand-in words is not one (${password})`,
     );
   }
@@ -798,6 +798,79 @@ console.log('\n12. Stand-ins are not secrets, and real secrets that look like th
     ids('| prod | postgres://app:Kq7vR2mXp9Lz@db.prod-cluster.net:5432|')[0] ===
       'db_connection_string',
     'a connection string in a table cell ends at the cell',
+  );
+
+  // A stand-in is judged with the server it points at. On one anyone can reach, a password
+  // that reads like a stand-in is a default someone kept, or a weak one someone chose.
+  for (const [url, what] of [
+    ['mongodb://root:example@45.76.10.20:27017/admin', "the official images' example password"],
+    [
+      'postgres://postgres:your-super-secret-and-long-postgres-password@45.76.10.20:5432/postgres',
+      "self-hosted Supabase's default password",
+    ],
+    ['postgres://admin:ChangeMe!@db.mycompany.com:5432/app', 'a weak password with no digit'],
+    ['postgres://admin:suicide@db.mycompany.com:5432/app', 'a word that splits into stand-ins'],
+    ['postgres://pg:pg@34.120.5.6:5432/prod', 'a two-letter user and password'],
+    ['postgres://ab:x9@prod-db.mycompany.com/app', 'a two-letter user and password'],
+  ] as const) {
+    assert(
+      ids(`const url = "${url}";`)[0] === 'db_connection_string',
+      `on a public server, ${what} is critical`,
+    );
+  }
+  for (const host of ['db.prod-cluster.net:5432', 'db.qwmrtzkpbnvxclhgdsfa.supabase.co:5432']) {
+    assert(
+      ids(`const url = "postgres://app:YOUR_DB_PASSWORD@${host}/app";`)[0] ===
+        'db_connection_string',
+      `the same stand-in on a server anyone can reach is critical (${host.split(':')[0]})`,
+    );
+  }
+  // What only a test writes, wherever it points: one character for the user and the password,
+  // an address reserved for documentation, a pooler user whose project ref is not one.
+  for (const url of [
+    'postgresql://u:a@db.my-client.com:5432/postgres',
+    'mysql://app:Kq7vR2mXp9Lz@203.0.113.9/db',
+    'postgresql://app:Kq7vR2mXp9Lz@[2001:db8::5]:5432/postgres',
+    'postgresql://app:Kq7vR2mXp9Lz@db.exemplo.com/postgres',
+    'postgresql://postgres.YOUR-PROJECT-REF:Kq7vR2mXp9Lz@aws-0-sa-east-1.pooler.supabase.com:6543/postgres',
+  ]) {
+    assert(
+      none(`const url = "${url}";`),
+      `a test's connection string is not one (${url.split('@')[1]})`,
+    );
+  }
+  const started = performance.now();
+  scanSource(`const u = "postgres://admin:${'x'.repeat(4000)}q@db.mycompany.com/x";`, 'src/a.ts');
+  assert(performance.now() - started < 1000, 'a very long password is read at once');
+
+  // Every address a file sets counts, not only the one that looks like Supabase's.
+  for (const [text, where] of [
+    [
+      `const url = import.meta.env.PROD ? "https://supabase.myvps.net" : "http://localhost:54321";\nexport const db = createClient(url, "${demo}");`,
+      'in the other branch of a ternary',
+    ],
+    [
+      `export const config = { url: "https://supabase.myvps.net" }; // local: http://localhost:54321\nconst key = "${demo}";`,
+      "an object's url",
+    ],
+    [
+      `const url = process.env.SUPABASE_URL ?? "http://127.0.0.1:54321";\nconst db = createClient(url, "${demo}");`,
+      'whatever the deployment sets',
+    ],
+  ] as const) {
+    assert(
+      ids(text)[0] === 'supabase_service_role',
+      `the demo key is critical when its server is ${where}`,
+    );
+  }
+  assert(
+    realEnvValues(
+      `SUPABASE_URL_PROD=https://api.myvps.net\nSUPABASE_URL_LOCAL=http://localhost:54321\nSUPABASE_SERVICE_ROLE_KEY=${demo}\n`,
+    ).length === 1 &&
+      realEnvValues(
+        `API_EXTERNAL_URL=https://api.myvps.net\nSUPABASE_URL=http://kong:8000\nSUPABASE_SERVICE_ROLE_KEY=${demo}\n`,
+      ).length === 1,
+    'a committed .env with the demo key counts when any address in it is remote',
   );
 
   const bearer = (value: string) =>

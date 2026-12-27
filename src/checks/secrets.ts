@@ -72,14 +72,23 @@ function isSupabaseDemoKey(jwt: string): boolean {
 }
 
 /**
- * Where a text points its Supabase client: a `SUPABASE_URL`-style setting, the first argument
- * of `createClient`, and any address on the CLI's API port, 54321.
+ * Every address a text sets, whatever it is called: a quoted URL (a `createClient` argument, a
+ * branch of a ternary, an object's `url:`), the value of any setting (`API_EXTERNAL_URL=`,
+ * `url: https://…` in YAML), and any address on the CLI's API port, 54321. A link in prose or
+ * in a comment sets nothing, and is not read.
  */
-const SUPABASE_URL_SPOTS = [
-  /supabase[\w-]*?(?:url|uri|host|endpoint)["'`]?\s*[:=]\s*["'`]?(https?:\/\/[^\s"'`,)]+)/gi,
-  /createClient\(\s*["'`](https?:\/\/[^"'`]+)["'`]/g,
+const URL_SPOTS = [
+  /["'`](https?:\/\/[^\s"'`]+)/g,
+  /[\w.-]["'`]?\s*[:=]\s*(https?:\/\/[^\s"'`,)]+)/g,
   /(https?:\/\/[^\s"'`/]+:54321)(?![\d])/g,
 ];
+
+/**
+ * An address read from the environment (`process.env.SUPABASE_URL`, `Deno.env.get('API_URL')`):
+ * the server is whatever the deployment sets, and the text cannot say which.
+ */
+const URL_FROM_ENV =
+  /\b(?:process\.env|import\.meta\.env)(?:\.|\[\s*["'`])\w*(?:URL|URI|HOST|ENDPOINT)|\b(?:env(?:\.get)?|getenv|environ(?:\.get)?)\(\s*["'`]\w*(?:URL|URI|HOST|ENDPOINT)|\benviron\[\s*["'`]\w*(?:URL|URI|HOST|ENDPOINT)/i;
 
 /** This machine, or the CLI's own containers reaching each other (`kong`, `supabase_kong_x`). */
 const LOCAL_SUPABASE_HOST =
@@ -92,11 +101,15 @@ const HOSTED_SUPABASE_HOST = /\.supabase\.(?:co|in)$/i;
  * Whether a demo key found in `text` can only reach a Supabase that is fine with it: the local
  * stack `supabase start` set up, or a hosted project, which turns the key away. A server
  * anywhere else that trusts the published secret — `supabase start` run on a VPS — gives anyone
- * full access, and a text that names no server leaves that open. Both stay findings.
+ * full access, and a text that names no server, or takes it from the environment, leaves that
+ * open. So every address the text sets has to be one of those two, not just the one that looks
+ * like Supabase's: a remote one in the other branch of a ternary is where the key goes in
+ * production.
  */
 function demoKeyGoesNowhere(text: string): boolean {
+  if (URL_FROM_ENV.test(text)) return false;
   const hosts: string[] = [];
-  for (const spot of SUPABASE_URL_SPOTS) {
+  for (const spot of URL_SPOTS) {
     for (const m of text.matchAll(spot)) {
       const host = URL.canParse(m[1]!) ? new URL(m[1]!).hostname : null;
       if (host) hosts.push(host);
@@ -161,10 +174,18 @@ export function typedByHand(value: string): boolean {
 /**
  * Names that stand for a server rather than name one: the domains reserved for documentation
  * and tests (RFC 2606, RFC 6761), and, wider than those RFCs, a name with `example` as one of
- * its labels — what docs and tests write for the part they do not know
- * (`db.example.supabase.co`). A connection string pointing at one is an example.
+ * its labels, in the languages vibeward reads (`exemplo`, `ejemplo`) — what docs and tests write
+ * for the part they do not know (`db.example.supabase.co`). A connection string pointing at one
+ * is an example.
  */
-export const RESERVED_HOST = /(?:^|\.)example\.|\.(?:test|example|invalid|localhost)$/i;
+export const RESERVED_HOST =
+  /(?:^|\.)(?:example|exemplo|ejemplo)\.|\.(?:test|example|invalid|localhost)$/i;
+
+/**
+ * The addresses reserved for documentation: 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24
+ * (RFC 5737) and 2001:db8::/32 (RFC 3849). No server answers at one.
+ */
+const DOCUMENTATION_ADDRESS = /^(?:192\.0\.2|198\.51\.100|203\.0\.113)\.\d{1,3}$|^2001:0?db8:/i;
 
 /** `key` with its prefix cut off, or null when the rest is not shaped like a generated key. */
 function keyAfter(prefix: RegExp, key: string, mixedCase = true): string | null {
@@ -226,6 +247,9 @@ function standInWords(word: string): 'mark' | 'filler' | null {
  * person sets, and a weak password on a real server is a worse finding, not a false one.
  */
 function standInPassword(password: string): boolean {
+  // A stand-in is short: the longest default named in publicServer is 44 characters. The cap
+  // also bounds the word split, which is cubic in the length of a word.
+  if (password.length > 64) return false;
   let plain = password;
   try {
     plain = decodeURIComponent(password);
@@ -247,7 +271,7 @@ function standInPassword(password: string): boolean {
  * so a run of one letter, or a few letters repeated (`bbbb…`, `abcdabcd…`), is a test's.
  */
 function supabaseRef(ref: string): boolean {
-  return /^[a-z]{20}$/.test(ref) && new Set(ref).size >= 5;
+  return /^[a-z]{20}$/.test(ref) && new Set(ref).size >= 5 && !typedByHand(ref);
 }
 
 /**
@@ -256,9 +280,45 @@ function supabaseRef(ref: string): boolean {
  */
 function standInHost(host: string): boolean {
   const name = host.replace(/[:/?].*$/, '').toLowerCase();
-  if (/^(?:host|hostname)$/.test(name)) return true;
+  if (/^(?:host|hostname)(?:\.|$)/.test(name)) return true;
   const ref = /^(?:db\.)?([^.]+)\.supabase\.co$/.exec(name)?.[1];
   return ref !== undefined && !supabaseRef(ref);
+}
+
+/** The name or address in a connection string's host part, without brackets, port or path. */
+function serverName(hostPart: string): string {
+  return (/^\[([^\]]+)\]/.exec(hostPart)?.[1] ?? hostPart.replace(/[:/?#].*$/, '')).toLowerCase();
+}
+
+/**
+ * A server anyone could try: a public IP address, or a name with a dot that is not reserved,
+ * not made up and not a local network's (`.local`, `.internal`, `.lan`, `.home.arpa`). A one-word
+ * name (`db`, `postgres`) resolves only inside the network that defined it, a container's.
+ *
+ * A stand-in on such a server is not a stand-in. `root:example` is the password in the official
+ * database images' examples, and `your-super-secret-and-long-postgres-password` the one in the
+ * self-hosted Supabase's: a server that kept either is open to anyone who read the docs.
+ */
+function publicServer(hostPart: string): boolean {
+  const host = serverName(hostPart);
+  if (DOCUMENTATION_ADDRESS.test(host)) return false;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return !(
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    );
+  }
+  if (host.includes(':')) return !/^(?:::1?$|f[cd]|fe[89ab])/.test(host);
+  if (!host.includes('.')) return false;
+  if (RESERVED_HOST.test(host) || standInHost(host)) return false;
+  return !/\.(?:local|localdomain|internal|lan|home\.arpa)$/.test(host);
 }
 
 /** A user no database has: one or two characters, or Supabase's pooler user with a made-up ref. */
@@ -268,13 +328,27 @@ function standInUser(user: string): boolean {
 }
 
 /**
- * A password of one or two characters with a user or a host that is just as made up
- * (`postgres://u:p@…`, `user:pw@host`, `postgres.abcd:a@…pooler.supabase.com`): what a test
- * writes to exercise a parser. A short password on a real server is not enough — it is the
- * worst kind there is.
+ * A password of one or two characters with a host that is made up (`user:pw@host`,
+ * `…@db.abcd.supabase.co`), or with a made-up user on a server no one outside can reach
+ * (`postgres://u:p@db`), or a single character for both, which is how a test spells a login
+ * anywhere (`u:p@`, `a:a@`): what a test writes to exercise a parser. Otherwise a short password
+ * on a public server is not enough — `pg:pg` there is the worst kind there is.
  */
 function standInLogin(user: string, password: string, host: string): boolean {
-  return password.length <= 2 && (standInUser(user) || standInHost(host));
+  if (password.length > 2) return false;
+  if (user.length === 1 && password.length === 1) return true;
+  return standInHost(host) || (standInUser(user) && !publicServer(host));
+}
+
+/**
+ * Supabase's pooler finds the project in the user name, `postgres.<ref>`. A ref that is not one
+ * (`postgres.abcd`, `postgres.YOUR-PROJECT-REF`) reaches no database, whatever the password.
+ */
+function madeUpTenant(user: string, hostPart: string): boolean {
+  const ref = /^postgres\.(.+)$/.exec(user)?.[1];
+  return (
+    ref !== undefined && !supabaseRef(ref) && /\.pooler\.supabase\.com$/.test(serverName(hostPart))
+  );
 }
 
 /**
@@ -538,7 +612,6 @@ export const SECRET_PATTERNS: SecretPattern[] = [
       // strings reported as critical across 27 public apps; none of them held a password.
       const parts = /^[^:]+:\/\/([^:]*):(.*)@([^@]*)$/.exec(match);
       if (parts && [parts[1], parts[2], parts[3]].some((p) => TEMPLATED.test(p!))) return null;
-      if (parts && standInPassword(parts[2]!)) return null;
       // No URL has `[`, `]`, `|`, `^` or `\` in its user name. Those make a regular expression or
       // a syntax line (`postgres://user[:password]@host|localhost`), quoted to check or explain
       // a connection string, not one.
@@ -550,7 +623,12 @@ export const SECRET_PATTERNS: SecretPattern[] = [
       // that redacts connection strings, quoted in a README: a pattern, not a database.
       if (!/^[A-Za-z0-9[]/.test(hostPart)) return null;
       if (parts && standInLogin(parts[1]!, parts[2]!, hostPart)) return null;
+      if (parts && madeUpTenant(parts[1]!, hostPart)) return null;
+      // A password made of stand-in words, on a server no one outside can reach. On a public
+      // one it is a default someone kept (see publicServer).
+      if (parts && standInPassword(parts[2]!) && !publicServer(hostPart)) return null;
       if (RESERVED_HOST.test(hostPart.replace(/[:/?].*$/, ''))) return null;
+      if (DOCUMENTATION_ADDRESS.test(serverName(hostPart))) return null;
       // A database on this machine — the dev container, the test database — is reachable only
       // from here. Its password is a local convenience, not a credential anyone outside holds.
       const host = /^\[?([^\]:/?\s'"]+)/.exec(hostPart)?.[1]?.toLowerCase() ?? '';
